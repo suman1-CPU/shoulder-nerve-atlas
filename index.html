@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shoulder, Muscle & Nerve 3D Atlas</title>
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.min.js",
+    "three/addons/": "./vendor/"
+  }
+}
+</script>
+</head>
+<body>
+<main class="app">
+  <section class="stage" id="stage">
+    <canvas id="view" role="img" aria-label="Interactive 3D BodyParts3D model of right shoulder, neck, arm, muscles, vessels, and brachial plexus nerves"></canvas>
+    <div class="labels" id="labels" aria-hidden="true"></div>
+
+    <div class="topbar">
+      <div class="views" id="views" role="group" aria-label="Camera views"></div>
+      <div class="alert-pill warn" id="alert-pill" aria-live="polite">
+        <span class="dot"></span>
+        <span id="alert-text">Loading...</span>
+      </div>
+    </div>
+
+    <div class="hover-tip" id="hover-tip" hidden></div>
+
+    <div class="stage-foot">
+      <div class="legend">
+        <span class="lg"><i class="sw calm"></i>Calm nerve</span>
+        <span class="lg"><i class="sw pinch"></i>Pinched / tense</span>
+        <span class="lg"><i class="sw touch"></i>Touch signal</span>
+        <span class="lg"><i class="sw art"></i>Artery</span>
+        <span class="lg"><i class="sw vein"></i>Vein</span>
+      </div>
+      <span class="hint-pill">Drag to turn · Scroll to zoom · Click any part</span>
+    </div>
+
+    <div class="loading" id="loading">
+      <div class="load-ring"></div>
+      <p id="load-text">Starting 3D anatomy atlas...</p>
+      <div class="load-bar"><i id="load-fill"></i></div>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <header class="panel-head">
+      <h1>Shoulder &amp; Nerve Atlas</h1>
+      <p class="sub">Real BodyParts3D 4.0 anatomy · 391 parts · live biomechanics</p>
+    </header>
+
+    <nav class="tabs" id="tabs" role="tablist">
+      <button role="tab" data-tab="postures" aria-selected="true">Postures</button>
+      <button role="tab" data-tab="angles" aria-selected="false">Angles</button>
+      <button role="tab" data-tab="layers" aria-selected="false">Layers</button>
+      <button role="tab" data-tab="inspect" aria-selected="false">Inspect</button>
+    </nav>
+
+    <div class="panel-body">
+      <!-- POSTURES -->
+      <section class="tab-pane" id="tab-postures">
+        <div class="preset-grid" id="preset-grid" role="group" aria-label="Posture presets"></div>
+        <div class="site-pills" id="site-pills"></div>
+
+        <article class="story-card">
+          <h2 id="story-title"></h2>
+          <p id="story-summary"></p>
+          <p id="story-why"></p>
+          <p class="tip" id="story-tip"></p>
+        </article>
+
+        <div class="meters" aria-live="polite">
+          <div class="meter-row">
+            <div class="meter-head"><span>Costoclavicular gap (collarbone–rib 1)</span><strong id="v-cc">—</strong></div>
+            <div class="bar"><i id="b-cc"></i></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Subacromial gap (roof–arm bone)</span><strong id="v-sa">—</strong></div>
+            <div class="bar"><i id="b-sa"></i></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Brachial plexus stretch</span><strong id="v-stretch">—</strong></div>
+            <div class="bar"><i id="b-stretch"></i></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Neck &amp; upper trap load</span><strong id="v-neck">—</strong></div>
+            <div class="bar"><i id="b-neck"></i></div>
+          </div>
+        </div>
+
+        <p class="credit-note">
+          Gap &amp; stretch readings update live from deformed 3D bone meshes (BodyParts3D 4.0, DBCLS).
+          Use for clear visual learning; not a clinical diagnosis.
+        </p>
+      </section>
+
+      <!-- ANGLES -->
+      <section class="tab-pane" id="tab-angles" hidden>
+        <div class="action-row">
+          <button class="btn" id="btn-reset">Reset neutral</button>
+          <button class="btn" id="btn-demo">Auto cycle</button>
+        </div>
+        <label class="toggle-row" style="margin-bottom:10px">
+          <span>Natural scapulohumeral rhythm (2:1)</span>
+          <input type="checkbox" id="chk-rhythm" checked>
+        </label>
+        <div id="slider-list"></div>
+      </section>
+
+      <!-- LAYERS -->
+      <section class="tab-pane" id="tab-layers" hidden>
+        <div class="slider-item">
+          <div class="slider-top">
+            <label for="sl-peel">Muscle dissection peel</label>
+            <output id="out-peel">Full</output>
+          </div>
+          <input type="range" id="sl-peel" min="0" max="1" step="0.01" value="0">
+          <div class="slider-hint">Drag right to peel outer muscles, then deep rotator cuff &amp; scalenes</div>
+        </div>
+        <div class="slider-item">
+          <div class="slider-top">
+            <label for="sl-skin">Skin ghost silhouette</label>
+            <output id="out-skin">10%</output>
+          </div>
+          <input type="range" id="sl-skin" min="0" max="0.45" step="0.01" value="0.10">
+        </div>
+
+        <div class="section-label">Anatomy layers</div>
+        <label class="toggle-row"><span>Bones (right + spine + skull)</span><input type="checkbox" id="ly-bones" checked></label>
+        <label class="toggle-row"><span>Left side reference skeleton</span><input type="checkbox" id="ly-left" checked></label>
+        <label class="toggle-row"><span>Outer muscles (traps, deltoid, pec)</span><input type="checkbox" id="ly-msup" checked></label>
+        <label class="toggle-row"><span>Deep muscles (cuff, serratus, scalenes)</span><input type="checkbox" id="ly-mdeep" checked></label>
+        <label class="toggle-row"><span>Ligaments &amp; subacromial bursa</span><input type="checkbox" id="ly-lig" checked></label>
+        <label class="toggle-row"><span>Arteries &amp; veins</span><input type="checkbox" id="ly-vessels" checked></label>
+        <label class="toggle-row"><span>Brachial plexus, nerves &amp; cord</span><input type="checkbox" id="ly-nerves" checked></label>
+        <label class="toggle-row"><span>Brain (S1 / M1 / thalamus)</span><input type="checkbox" id="ly-brain" checked></label>
+
+        <div class="section-label">Overlays</div>
+        <label class="toggle-row"><span>Anatomical labels</span><input type="checkbox" id="ly-labels" checked></label>
+        <label class="toggle-row"><span>Nerve impulses (touch, pain, motor)</span><input type="checkbox" id="ly-signals" checked></label>
+        <label class="toggle-row"><span>Blood flow particles</span><input type="checkbox" id="ly-blood" checked></label>
+        <label class="toggle-row"><span>Pinch-zone glowing rings</span><input type="checkbox" id="ly-pinch" checked></label>
+      </section>
+
+      <!-- INSPECT -->
+      <section class="tab-pane" id="tab-inspect" hidden>
+        <div class="inspect-empty" id="inspect-empty">
+          Click any bone, muscle, nerve, vessel, or brain region in the 3D view to inspect its name, role, and live tension.
+        </div>
+        <div class="inspect-card" id="inspect-card" hidden>
+          <span class="inspect-badge" id="ins-cat"></span>
+          <h3 id="ins-name"></h3>
+          <p id="ins-note"></p>
+          <div class="meter-row" id="ins-tens-wrap" hidden style="margin-bottom:12px">
+            <div class="meter-head"><span>Current muscle load</span><strong id="ins-val"></strong></div>
+            <div class="bar"><i id="ins-bar"></i></div>
+          </div>
+          <div class="action-row" style="margin-bottom:0">
+            <button class="btn" id="btn-isolate">Isolate (X-ray)</button>
+            <button class="btn" id="btn-clear-sel">Clear</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+</main>
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>

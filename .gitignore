@@ -1,0 +1,10 @@
+# Large raw BodyParts3D source zip and intermediate build files
+data/bp3d-zip/
+data/work/
+
+# Earlier procedural prototype (local backup)
+legacy/
+
+# OS metadata
+.DS_Store
+*.log
