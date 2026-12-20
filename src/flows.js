@@ -58,7 +58,8 @@ function makeRibbonMaterial(kind, colorA, colorB) {
         float w = fract(x * freq - phase);
         // Sharp bright leading head, exponential glowing tail
         float tail = exp(-w * sharp);
-        float head = exp(-pow((w - 0.025) / 0.025, 2.0)) * 0.9;
+        float dw = (w - 0.025) / 0.025;
+        float head = exp(-(dw * dw)) * 0.9;
         return tail + head;
       }
 
@@ -68,7 +69,8 @@ function makeRibbonMaterial(kind, colorA, colorB) {
         float intensity = 0.0;
         vec3 col = uColA;
         float distal = smoothstep(uPinchU - 0.03, uPinchU + 0.06, u);
-        float atPinch = exp(-pow((u - uPinchU) / 0.045, 2.0));
+        float du = (u - uPinchU) / 0.045;
+        float atPinch = exp(-(du * du));
         float isVen = step(0.5, uTosMode) * step(uTosMode, 1.5);
         float isArtTos = step(1.5, uTosMode);
         float isXray = step(1.5, uLookMode);
@@ -197,7 +199,7 @@ export class FlowRibbons {
       const mat = makeRibbonMaterial(key, sp.colA, sp.colB);
       const mesh = new THREE.Mesh(geom, mat);
       mesh.frustumCulled = false;
-      mesh.renderOrder = key === 'pain' ? 36 : 34;
+      mesh.renderOrder = key === 'pain' ? 24 : 22;
       sp.group.add(mesh);
 
       this.ribbons[key] = {

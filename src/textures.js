@@ -356,7 +356,7 @@ export function createAnatomyTextures() {
         const f1 = fastSin01((u + warp + fastSin01(v * 2) * 0.022) * 12);
         const f2 = fastSin01((u + v * 0.25 + warp) * 32 + 0.11);
         const f3 = fastSin01((u - v * 0.18 + fin * 0.02) * 64);
-        const fasc = 0.50 + 0.27 * f1 + 0.15 * f2 + 0.08 * f3;
+        const fasc = 0.50 + 0.30 * f1 + 0.18 * f2 + 0.02 * f3;
 
         // Nodes of Ranvier: delicate staggered transverse shimmer bands
         const nodePhase = v * 20 + Math.floor((u + warp) * 12) * 0.37 + mac * 0.22;
@@ -424,7 +424,25 @@ export function createAnatomyTextures() {
   });
 
   // ---------------------------------------------------------------------------
-  // 5. GLOW SPRITE (128x128)
+  // 5. VESSEL (256x256)
+  //    Smooth organic pure fBm with zero sine stripes for silky glass arteries/veins
+  // ---------------------------------------------------------------------------
+  const VS = 256;
+  const vHeight = fbmTilePow2(VS, 1103, [[4, 0.54], [8, 0.30], [16, 0.16]]);
+  const vesselTex = createCanvasTex(VS, (d, n) => {
+    for (let i = 0; i < n * n; i++) {
+      const c = (Math.min(1, Math.max(0, vHeight[i])) * 255) | 0;
+      const idx = i * 4;
+      d[idx]     = c;
+      d[idx + 1] = c;
+      d[idx + 2] = c;
+      d[idx + 3] = 255;
+    }
+  });
+  const vesselNormal = createNormalFromHeight(vHeight, VS, 0.65);
+
+  // ---------------------------------------------------------------------------
+  // 6. GLOW SPRITE (128x128)
   //    Clean radial halo, crisp hot core, smooth zero-banding falloff
   // ---------------------------------------------------------------------------
   const gS = 128;
@@ -463,10 +481,12 @@ export function createAnatomyTextures() {
     muscleTex,
     boneTex,
     nerveTex,
+    vesselTex,
     ligamentTex,
     muscleNormal,
     boneNormal,
     nerveNormal,
+    vesselNormal,
     glowSprite
   };
 }

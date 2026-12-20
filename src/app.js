@@ -57,6 +57,11 @@ window.__SHOULDER_DEBUG__ = {
   setTab: t => openTab(t),
   openSafety: flag => { $('safety-modal').hidden = !flag; },
   setMax3D: flag => setMax3D(flag),
+  setDeterministicMode: on => viewer.setDeterministicMode(on),
+  renderFrameAt: sec => viewer.renderFrameAt(sec),
+  whenEnvReady: () => viewer.envReady,
+  setDermOpacity: v => viewer.setDermOpacity(v),
+  setFloorVisible: on => viewer.setFloorVisible(on),
   getMetrics: () => viewer.metrics,
   getStats: () => ({ parts: viewer.parts.length, activePreset: viewer.activePreset })
 };

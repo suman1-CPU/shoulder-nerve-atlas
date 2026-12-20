@@ -753,6 +753,35 @@ export class ShoulderRig {
       return;
     }
 
+    // Omohyoid: smooth blend scapula (2) -> clavicle sling (1) + C-spine (6) -> hyoid bone (8)
+    // Keeps superior belly attached to Hyoid bone (bone 8) in neck-flexed poses (e.g. desk)
+    if (/omohyoid/.test(n)) {
+      let yMin = Infinity, yMax = -Infinity;
+      for (let i = 0; i < nv; i++) {
+        const y = V[i * 3 + 1];
+        if (y < yMin) yMin = y;
+        if (y > yMax) yMax = y;
+      }
+      const span = Math.max(1e-4, yMax - yMin);
+      const isLeft = /left/.test(n);
+      const scapBone = isLeft ? 0 : 2;
+      const clavBone = isLeft ? 0 : 1;
+      const W = new Float32Array(BONE_COUNT);
+      for (let i = 0; i < nv; i++) {
+        const t = clamp((V[i * 3 + 1] - yMin) / span, 0, 1);
+        W.fill(0);
+        const wScap = 1.0 - smoothstep(0.0, 0.42, t);
+        const wMid = smoothstep(0.08, 0.42, t) * (1.0 - smoothstep(0.48, 0.86, t));
+        const wHyoid = smoothstep(0.45, 0.86, t);
+        W[scapBone] += wScap;
+        W[clavBone] += wMid * 0.5;
+        W[6] += wMid * 0.5;
+        W[8] += wHyoid;
+        writeTop4WeightsU8(si, sw, i, W);
+      }
+      return;
+    }
+
     // Skip distal arm structures (except skin envelope)
     const isArm = /humerus|radius|ulna|carpal|hand|finger|thumb|index|middle|ring|little|median|ulnar|radial|brachial|basilic|cephalic/.test(n);
     if (isArm && part.c !== 'skin') return;

@@ -272,7 +272,7 @@ ${BUMP_HELPER}`)
 
   vec3 VwC = normalize(cameraPosition - vWPos);
   float ndvC = max(dot(normalize(vWNorm), VwC), 0.0);
-  float fresXC = pow(1.0 - ndvC, 1.65);
+  float fresXC = pow(clamp(1.0 - ndvC, 0.0, 1.0), 1.65);
   float xrayAlpha = ${faded ? 'mix(0.06, 0.28, fresXC)' : 'mix(0.20, 0.88, fresXC)'};
 
   diffuseColor.rgb = mix(cBone, cCart, uIsCartilage);
@@ -301,8 +301,8 @@ ${BUMP_HELPER}`)
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
   float ndv = max(dot(normalize(vWNorm), Vw), 0.0);
-  float fres = pow(1.0 - ndv, 3.0);
-  float fresX = pow(1.0 - ndv, 1.65);
+  float fres = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0);
+  float fresX = pow(clamp(1.0 - ndv, 0.0, 1.0), 1.65);
 
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
   float isXray = step(1.5, uLookMode);
@@ -320,7 +320,7 @@ ${BUMP_HELPER}`)
   totalEmissiveRadiance += vec3(0.95, 0.70, 0.28) * uHighlight * (0.20 + 0.45 * fres);
 }`);
   };
-  mat.customProgramCacheKey = () => `bp3d_bone_v4_${faded ? 'f' : 's'}`;
+  mat.customProgramCacheKey = () => `bp3d_bone_v5_${faded ? 'f' : 's'}`;
   return mat;
 }
 
@@ -465,7 +465,7 @@ ${BUMP_HELPER}`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 2.6);
+  float fres = pow(clamp(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 0.0, 1.0), 2.6);
   float sss = pow(max(0.0, dot(normalize(vWNorm), vec3(-0.35, 0.25, 0.9)) * 0.5 + 0.5), 2.2);
 
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
@@ -487,7 +487,7 @@ ${BUMP_HELPER}`)
   totalEmissiveRadiance += vec3(0.95, 0.68, 0.24) * uHighlight * (0.22 + 0.45 * fres);
 }`);
   };
-  mat.customProgramCacheKey = () => 'bp3d_muscle_v4';
+  mat.customProgramCacheKey = () => 'bp3d_muscle_v5';
   return mat;
 }
 
@@ -635,6 +635,7 @@ float evalSevenPinch(vec3 wp) {
   ` : ''}
   vec3 cHot = mix(vec3(0.82, 0.12, 0.02), vec3(1.0, 0.34, 0.04), fasc);
   vec3 cCrit = mix(vec3(1.0, 0.06, 0.04), vec3(1.0, 0.14, 0.03), isXray);
+  cCrit = mix(cCrit, vec3(1.0, 0.88, 0.76), smoothstep(0.65, 1.0, localPinch) * 0.55);
 
   vec3 col = mix(cCalm, cHot, smoothstep(0.08, 0.72, irr));
   col = mix(col, cCrit, smoothstep(0.42, 1.0, localPinch));
@@ -666,7 +667,7 @@ float evalSevenPinch(vec3 wp) {
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 2.2);
+  float fres = pow(clamp(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 0.0, 1.0), 2.2);
   float localPinch = evalSevenPinch(vWPos);
   float armMask = smoothstep(8.0, -5.0, vRestPos.y) * smoothstep(-2.5, -6.0, vRestPos.x);
   float tingle = 0.5 + 0.5 * sin(vRestPos.y * 1.4 + uTime * 9.5 - vRestPos.x * 0.9);
@@ -696,14 +697,15 @@ float evalSevenPinch(vec3 wp) {
   totalEmissiveRadiance += vec3(1.0, 0.92, 0.55) * uHighlight * (0.35 + 0.45 * fres);
 }`);
   };
-  mat.customProgramCacheKey = () => `bp3d_nerve_v4_${isCord ? 'c' : 'n'}_${hasUv ? 'uv' : 'tri'}`;
+  mat.customProgramCacheKey = () => `bp3d_nerve_v5_${isCord ? 'c' : 'n'}_${hasUv ? 'uv' : 'tri'}`;
   return mat;
 }
 
 export function createVesselMaterial(shared, tex, { isVein = false } = {}) {
   const localU = {
     ...shared,
-    uTex: { value: tex.nerveTex },
+    uTex: { value: tex.vesselTex },
+    uNormalTex: { value: tex.vesselNormal },
     uBulge: { value: 0 },
     uFiberAxis: { value: new THREE.Vector3(0, 1, 0) },
     uPartCenter: { value: new THREE.Vector3() },
@@ -713,19 +715,22 @@ export function createVesselMaterial(shared, tex, { isVein = false } = {}) {
   };
   const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: 0.22,
+    roughness: 0.18,
     metalness: 0.0,
-    clearcoat: 0.72,
-    clearcoatRoughness: 0.16,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.11,
     transparent: false,
     opacity: 1.0,
     depthWrite: true
   });
   mat.userData.u = localU;
   mat.onBeforeCompile = shader => {
-    const extraVertDecl = isVein
+    const extraVertDecl = (isVein
       ? 'uniform float uTosMode;\nuniform vec4 uPinchCC;'
-      : 'uniform vec4 uPinchCC;';
+      : 'uniform vec4 uPinchCC;') + /* glsl */ `
+varying vec3 vSkinVX;
+varying vec3 vSkinVY;
+varying vec3 vSkinVZ;`;
     const extraVertPos = isVein ? /* glsl */ `{
   if (abs(uTosMode - 1.0) < 0.5) {
     float vDistal = smoothstep(-4.0, -9.5, restP.x) * smoothstep(2.0, -4.5, restP.y);
@@ -743,10 +748,15 @@ export function createVesselMaterial(shared, tex, { isVein = false } = {}) {
     transformed -= objectNormal * (ccMask * stenAmt);
     vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
   }
+  mat3 skinToView = normalMatrix * skinN;
+  vSkinVX = skinToView[0];
+  vSkinVY = skinToView[1];
+  vSkinVZ = skinToView[2];
 }`;
     attachSkinVertex(shader, localU, { extraVertDecl, extraVertPos, afterSkinPos });
     Object.assign(shader.uniforms, {
       uTex: localU.uTex,
+      uNormalTex: localU.uNormalTex,
       uAlpha: localU.uAlpha,
       uHighlight: localU.uHighlight,
       uLookMode: localU.uLookMode,
@@ -756,6 +766,7 @@ export function createVesselMaterial(shared, tex, { isVein = false } = {}) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', /* glsl */ `#include <common>
 uniform sampler2D uTex;
+uniform sampler2D uNormalTex;
 uniform float uTime;
 uniform float uAlpha;
 uniform float uHighlight;
@@ -766,10 +777,13 @@ varying vec3 vRestPos;
 varying vec3 vRestNorm;
 varying vec3 vWPos;
 varying vec3 vWNorm;
+varying vec3 vSkinVX;
+varying vec3 vSkinVY;
+varying vec3 vSkinVZ;
 ${BUMP_HELPER}`)
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
 {
-  vec3 vt = triplanar(uTex, vRestPos, vRestNorm, 0.42);
+  float vtS = smoothstep(0.22, 0.78, triplanar(uTex, vRestPos, vRestNorm, 0.24).r);
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
   float isXray = step(1.5, uLookMode);
   float isVenous = step(0.5, uTosMode) * step(uTosMode, 1.5);
@@ -779,19 +793,19 @@ ${BUMP_HELPER}`)
   float ccSten = exp(-dCCFrag * dCCFrag / 5.5) * smoothstep(0.25, 0.90, uPinchCC.w);
 
   ${isVein ? /* glsl */ `
-  vec3 vBase = mix(vec3(0.014, 0.052, 0.21), vec3(0.055, 0.165, 0.44), vt.r);
-  vec3 vXray = mix(vec3(0.04, 0.18, 0.48), vec3(0.14, 0.56, 0.92), vt.r);
-  vec3 vCong = mix(vec3(0.025, 0.14, 0.48), vec3(0.08, 0.48, 0.96), vt.r);
+  vec3 vBase = mix(vec3(0.018, 0.068, 0.26), vec3(0.045, 0.145, 0.42), vtS);
+  vec3 vXray = mix(vec3(0.055, 0.25, 0.58), vec3(0.13, 0.44, 0.78), vtS);
+  vec3 vCong = mix(vec3(0.025, 0.14, 0.48), vec3(0.08, 0.48, 0.96), vtS);
   vec3 cCol = mix(vBase, vBase * 0.92, isLight);
   cCol = mix(cCol, vXray, isXray);
   cCol = mix(cCol, vCong, isVenous * mix(0.45, 1.0, distalCC));
   cCol *= (1.0 - ccSten * 0.30);
   diffuseColor.rgb = cCol;
   ` : /* glsl */ `
-  vec3 aBase = mix(vec3(0.22, 0.006, 0.009), vec3(0.56, 0.025, 0.024), vt.r);
-  vec3 aXray = mix(vec3(0.48, 0.06, 0.09), vec3(0.95, 0.22, 0.22), vt.r);
-  vec3 aProx = mix(vec3(0.44, 0.014, 0.014), vec3(0.92, 0.055, 0.040), vt.r);
-  vec3 aPale = mix(vec3(0.19, 0.095, 0.11), vec3(0.38, 0.21, 0.23), vt.r);
+  vec3 aBase = mix(vec3(0.26, 0.008, 0.011), vec3(0.52, 0.024, 0.022), vtS);
+  vec3 aXray = mix(vec3(0.52, 0.065, 0.085), vec3(0.82, 0.16, 0.15), vtS);
+  vec3 aProx = mix(vec3(0.44, 0.014, 0.014), vec3(0.92, 0.055, 0.040), vtS);
+  vec3 aPale = mix(vec3(0.19, 0.095, 0.11), vec3(0.38, 0.21, 0.23), vtS);
   vec3 cCol = mix(aBase, aBase * 0.94, isLight);
   cCol = mix(cCol, aXray, isXray);
   cCol = mix(cCol, mix(aProx, aPale, distalCC), isArterial);
@@ -802,20 +816,24 @@ ${BUMP_HELPER}`)
 }`)
       .replace('#include <roughnessmap_fragment>', /* glsl */ `#include <roughnessmap_fragment>
 {
-  float vr = triplanar(uTex, vRestPos, vRestNorm, 0.46).r;
+  float vtS = smoothstep(0.22, 0.78, triplanar(uTex, vRestPos, vRestNorm, 0.24).r);
   float isVenous = step(0.5, uTosMode) * step(uTosMode, 1.5);
-  float rBase = mix(0.18, 0.28, vr);
+  float rBase = mix(0.14, 0.22, vtS);
   ${isVein ? 'roughnessFactor = mix(rBase, 0.14, isVenous);' : 'roughnessFactor = rBase;'}
 }`)
       .replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
 {
-  float vh = triplanar(uTex, vRestPos, vRestNorm, 0.50).r;
-  normal = perturbBump(normal, vViewPosition, vh, 0.045);
+  vec3 nObj = triplanarNormal(uNormalTex, vRestPos, vRestNorm, 0.24, 0.14);
+  vec3 nView = normalize(mat3(vSkinVX, vSkinVY, vSkinVZ) * nObj + vec3(1e-6));
+  #ifdef DOUBLE_SIDED
+    nView *= faceDirection;
+  #endif
+  normal = nView;
 }`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 2.4);
+  float fres = pow(clamp(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 0.0, 1.0), 2.4);
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
   float isXray = step(1.5, uLookMode);
   float isVenous = step(0.5, uTosMode) * step(uTosMode, 1.5);
@@ -827,6 +845,7 @@ ${BUMP_HELPER}`)
   float baseG = mix(mix(0.05, 0.02, isLight), 0.28, isXray);
   float fresG = mix(mix(0.14, 0.05, isLight), 0.42, isXray);
   totalEmissiveRadiance += diffuseColor.rgb * (baseG + fresG * fres);
+  totalEmissiveRadiance += pow(fres, 2.2) * vec3(0.22, 0.68, 1.0) * 0.42 * isXray;
   totalEmissiveRadiance += vec3(0.06, 0.42, 0.98) * isVenous * (0.28 + 0.42 * distalCC) * (0.55 + 0.55 * slowWave + 0.35 * fres);
   ` : /* glsl */ `
   float beatNorm = pow(max(0.0, sin(uTime * 6.4 + vRestPos.y * 0.25)), 6.0) * 0.16;
@@ -836,12 +855,13 @@ ${BUMP_HELPER}`)
   float fresG = mix(mix(0.14, 0.05, isLight), 0.38, isXray);
   float distalDim = mix(1.0, mix(1.18, 0.28, distalCC), isArterial);
   totalEmissiveRadiance += diffuseColor.rgb * ((baseG + fresG * fres) * distalDim + beat);
+  totalEmissiveRadiance += pow(fres, 2.2) * vec3(1.0, 0.34, 0.28) * 0.38 * isXray;
   totalEmissiveRadiance += vec3(1.0, 0.16, 0.10) * isArterial * (1.0 - distalCC) * beatProx * 0.55;
   `}
   totalEmissiveRadiance += vec3(1.0, 0.80, 0.42) * uHighlight * 0.35;
 }`);
   };
-  mat.customProgramCacheKey = () => `bp3d_vessel_v4_${isVein ? 'v' : 'a'}`;
+  mat.customProgramCacheKey = () => `bp3d_vessel_v5_${isVein ? 'v' : 'a'}`;
   return mat;
 }
 
@@ -917,7 +937,7 @@ ${BUMP_HELPER}`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 2.5);
+  float fres = pow(clamp(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 0.0, 1.0), 2.5);
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
   float isXray = step(1.5, uLookMode);
   float dS1 = length(vRestPos - uS1Pos);
@@ -933,7 +953,7 @@ ${BUMP_HELPER}`)
   totalEmissiveRadiance += vec3(1.0, 0.78, 0.35) * uHighlight * 0.35;
 }`);
   };
-  mat.customProgramCacheKey = () => 'bp3d_brain_v4';
+  mat.customProgramCacheKey = () => 'bp3d_brain_v5';
   return mat;
 }
 
@@ -944,7 +964,8 @@ export function createSkinMaterial(shared) {
     uFiberAxis: { value: new THREE.Vector3(0, 1, 0) },
     uPartCenter: { value: new THREE.Vector3() },
     uPartSpan: { value: 1 },
-    uAlpha: { value: 0.10 }
+    uAlpha: { value: 0.10 },
+    uDermOpacity: { value: 1.0 }
   };
   const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(0xdcb4a4),
@@ -960,6 +981,7 @@ export function createSkinMaterial(shared) {
     attachSkinVertex(shader, localU);
     Object.assign(shader.uniforms, {
       uAlpha: localU.uAlpha,
+      uDermOpacity: localU.uDermOpacity,
       uLookMode: localU.uLookMode,
       uTosMode: localU.uTosMode,
       uDermMode: localU.uDermMode,
@@ -969,6 +991,7 @@ export function createSkinMaterial(shared) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', /* glsl */ `#include <common>
 uniform float uAlpha;
+uniform float uDermOpacity;
 uniform float uTime;
 uniform float uPulse;
 uniform float uLookMode;
@@ -1054,7 +1077,7 @@ vec4 evalDermatome(vec3 p, vec3 n, float mode) {
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 2.5);
+  float fres = pow(clamp(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 0.0, 1.0), 2.5);
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
   float isXray = step(1.5, uLookMode);
   float isVenous = step(0.5, uTosMode) * step(uTosMode, 1.5);
@@ -1076,12 +1099,14 @@ vec4 evalDermatome(vec3 p, vec3 n, float mode) {
   col = mix(col, arterialTint, rArm * isArterial * 0.48 * tosGain);
   alpha = max(alpha, rArm * max(isVenous, isArterial) * (0.09 + 0.14 * fres) * tosGain);
 
-  // 3D Dermatome / peripheral nerve overlay with distal tingling wave (refined Fresnel alpha)
+  // 3D Dermatome / peripheral nerve overlay with distal tingling wave (clear ruby-glass Fresnel)
   vec4 derm = evalDermatome(vRestPos, vRestNorm, uDermMode);
+  derm.a *= uDermOpacity;
   if (derm.a > 0.01) {
-    float wave = 0.58 + 0.42 * sin(vRestPos.y * 0.9 + uTime * 6.5);
-    col = mix(col, derm.rgb * (0.78 + 0.32 * wave), derm.a * 0.88);
-    alpha = max(alpha, derm.a * (0.14 + 0.16 * wave + 0.48 * fres));
+    float band = 0.58 + 0.42 * sin(vRestPos.y * 0.9 + uTime * 6.5);
+    vec3 dCol = derm.rgb * vec3(0.86, 0.56, 0.72);
+    col = mix(col, dCol * (0.78 + 0.32 * band), derm.a * 0.88);
+    alpha = max(alpha, derm.a * (0.09 + 0.07 * band + 0.28 * pow(fres, 1.45)));
   }
 
   // Trigger-point referred-pain soft pulsing zone
@@ -1106,7 +1131,7 @@ vec4 evalDermatome(vec3 p, vec3 n, float mode) {
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 3.0);
+  float fres = pow(clamp(1.0 - max(dot(normalize(vWNorm), Vw), 0.0), 0.0, 1.0), 3.0);
   float isLight = step(0.5, uLookMode) * step(uLookMode, 1.5);
   float isXray = step(1.5, uLookMode);
 
@@ -1116,12 +1141,15 @@ vec4 evalDermatome(vec3 p, vec3 n, float mode) {
   vec3 rimXray = vec3(0.24, 0.72, 0.98) * fres * max(uAlpha, 0.12) * 0.95;
   totalEmissiveRadiance += mix(mix(rimStd, rimLight, isLight), rimXray, isXray);
 
-  // Subtle emissive lift for active dermatome tingling ripple
+  // Fresnel-weighted emissive lift for active dermatome tingling ripple
   vec4 derm = evalDermatome(vRestPos, vRestNorm, uDermMode);
+  derm.a *= uDermOpacity;
   if (derm.a > 0.01) {
-    float wave = 0.55 + 0.45 * sin(vRestPos.y * 0.9 + uTime * 6.5);
-    float dGain = mix(0.45 + 0.38 * wave, 0.12 + 0.10 * wave, isLight);
-    totalEmissiveRadiance += derm.rgb * derm.a * dGain;
+    float band = 0.55 + 0.45 * sin(vRestPos.y * 0.9 + uTime * 6.5);
+    vec3 dCol = derm.rgb * vec3(0.86, 0.56, 0.72);
+    float dGlow = 0.12 + 0.52 * pow(fres, 1.5) + 0.18 * band;
+    float dGain = mix(dGlow * 0.56, dGlow * 0.18, isLight);
+    totalEmissiveRadiance += dCol * derm.a * dGain;
   }
 
   // Soft pulsing glow for trigger-point referred pain zone
@@ -1136,6 +1164,6 @@ vec4 evalDermatome(vec3 p, vec3 n, float mode) {
   }
 }`);
   };
-  mat.customProgramCacheKey = () => 'bp3d_skin_v4';
+  mat.customProgramCacheKey = () => 'bp3d_skin_v5';
   return mat;
 }

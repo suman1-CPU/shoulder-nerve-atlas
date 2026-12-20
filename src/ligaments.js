@@ -164,15 +164,19 @@ ${BUMP_HELPER}`)
   ${isCapsule ? `
   float band = smoothstep(0.60, 0.96, abs(sin(vLigUv.x * 6.28318 * 1.5 + 0.45))) * 0.22;
   vec3 Vc = normalize(cameraPosition - vWPos);
-  float fresC = pow(1.0 - max(abs(dot(normalize(vWNorm), Vc)), 0.0), 2.0);
+  float fresC = pow(clamp(1.0 - max(abs(dot(normalize(vWNorm), Vc)), 0.0), 0.0, 1.0), 2.0);
   vec3 capRim = mix(vec3(0.76, 0.70, 0.60), vec3(0.32, 0.84, 1.0), xrayAmt);
   vec3 smoothCol = mix(mix(cGroove, cCrest, smoothstep(0.28, 0.78, fiber)) * uTint, colLight, lightAmt);
   smoothCol = mix(smoothCol, colXray, xrayAmt);
   diffuseColor.rgb = mix(smoothCol, capRim, band * 0.42 + fresC * 0.28);
   diffuseColor.a *= clamp(uAlpha * (0.64 + 0.86 * fresC + band * 0.42 + 0.10 * lightAmt), 0.08, 0.78);
   ` : `
+  vec3 Vl = normalize(cameraPosition - vWPos);
+  float fresLx = pow(clamp(1.0 - max(abs(dot(normalize(vWNorm), Vl)), 0.0), 0.0, 1.0), 1.8);
+  float endFade = ${isLabrum ? '1.0' : 'smoothstep(0.0, 0.18, vLigUv.y) * smoothstep(1.0, 0.82, vLigUv.y)'};
+  float xrayAlphaL = (0.07 + 0.26 * fresLx) * endFade;
   diffuseColor.rgb = col;
-  diffuseColor.a *= uAlpha;
+  diffuseColor.a *= mix(uAlpha, xrayAlphaL, xrayAmt);
   `}
 }`)
       .replace('#include <roughnessmap_fragment>', /* glsl */ `#include <roughnessmap_fragment>
@@ -189,16 +193,16 @@ ${BUMP_HELPER}`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 2.4);
+  float fres = pow(clamp(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 0.0, 1.0), 2.4);
   float lightAmtE = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
   float xrayAmtE = smoothstep(1.5, 2.0, uLookMode);
   vec3 baseEm = diffuseColor.rgb * (${isCapsule ? '0.07 + 0.18 * fres' : '0.055 + 0.14 * fres'});
-  float xGrid = 0.86 + 0.14 * sin(vRestPos.y * 4.5 + vRestPos.x * 3.2);
-  vec3 xrayEm = vec3(0.14, 0.78, 1.0) * (0.08 + 0.68 * pow(fres, 1.65)) * xGrid;
+  float endFadeE = ${isLabrum || isCapsule ? '1.0' : 'smoothstep(0.0, 0.18, vLigUv.y) * smoothstep(1.0, 0.82, vLigUv.y)'};
+  vec3 xrayEm = vec3(0.14, 0.78, 1.0) * (0.05 + 0.52 * pow(fres, 1.75)) * endFadeE;
   totalEmissiveRadiance += mix(baseEm, baseEm * 0.35, lightAmtE) + xrayEm * xrayAmtE;
 }`);
   };
-  mat.customProgramCacheKey = () => `bp3d_lig_v3_${isCapsule ? 'cap' : isLabrum ? 'lab' : 'bnd'}_${side === THREE.FrontSide ? 'fs' : 'ds'}`;
+  mat.customProgramCacheKey = () => `bp3d_lig_v4_${isCapsule ? 'cap' : isLabrum ? 'lab' : 'bnd'}_${side === THREE.FrontSide ? 'fs' : 'ds'}`;
   return mat;
 }
 
@@ -261,7 +265,7 @@ ${BUMP_HELPER}`)
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 1.85);
+  float fres = pow(clamp(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 0.0, 1.0), 1.85);
   float lightAmt = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
   float xrayAmt = smoothstep(1.5, 2.0, uLookMode);
   // Smooth glassy translucent synovial sac: cyan -> amber -> crimson (no noisy stipple)
@@ -282,7 +286,7 @@ ${BUMP_HELPER}`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 2.1);
+  float fres = pow(clamp(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 0.0, 1.0), 2.1);
   float lightAmtE = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
   float xrayAmtE = smoothstep(1.5, 2.0, uLookMode);
   float throb = 0.72 + 0.28 * sin(uTime * 6.0);
@@ -292,7 +296,7 @@ ${BUMP_HELPER}`)
   totalEmissiveRadiance += vec3(1.0, 0.26, 0.08) * uInflame * (0.28 + 0.42 * uPulse * throb) * mix(1.0, 0.62, lightAmtE);
 }`);
   };
-  mat.customProgramCacheKey = () => 'bp3d_bursa_v3';
+  mat.customProgramCacheKey = () => 'bp3d_bursa_v4';
   return mat;
 }
 
@@ -347,9 +351,9 @@ function createFibrousBand({
     const wb = wBlend(t);
     const wa = 1 - wb;
     const pinch = 1 - waist * archFac;
-    // Gently thicken slightly at bone footprints for seamless insertion seating
-    const endFlare = 1 + 0.18 * (1 - archFac);
-    const halfThick = thick * 0.5 * endFlare;
+    // Bevel-taper insertion tips for seamless bone footprint blending
+    const tipTaper = smooth01(Math.min(t, 1 - t) / 0.12);
+    const halfThick = thick * 0.5 * (0.30 + 0.70 * tipTaper);
 
     // Sample centerline endpoints for local frame
     pA.lerpVectors(A0, A1, 0.5);
@@ -822,7 +826,7 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     b0: [-14.82, -1.26, 1.40],
     b1: [-14.82, -1.30, 0.40],
     boneA: 1, boneB: 2,
-    arch: [0.0, 0.24, 0.0],
+    arch: [0.0, 0.10, 0.0],
     thick: 0.11,
     waist: 0.06,
     segL: 10, segC: 10
@@ -918,6 +922,7 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
   group.add(pinchGroup);
 
   let lastLightBlend = false;
+  let lastXrayBlend = false;
 
   function updatePinch(key, data, time, pulse, show, isLight) {
     const g = pinchRings[key];
@@ -966,6 +971,17 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     const showPinchZones = state.showPinchZones !== false;
     const lookMode = state.lookMode ?? sharedUniforms.uLookMode?.value ?? 0;
     const isLight = Math.abs(lookMode - 1) < 0.4;
+    const isXray = lookMode >= 1.5;
+
+    if (isXray !== lastXrayBlend) {
+      lastXrayBlend = isXray;
+      ligMatSolid.transparent = isXray;
+      ligMatSolid.depthWrite = !isXray;
+      ligMatSolid.needsUpdate = true;
+      ligMatThin.transparent = isXray;
+      ligMatThin.depthWrite = !isXray;
+      ligMatThin.needsUpdate = true;
+    }
 
     if (isLight !== lastLightBlend) {
       lastLightBlend = isLight;

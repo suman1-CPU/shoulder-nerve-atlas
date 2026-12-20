@@ -115,13 +115,13 @@ export class ShoulderViewer {
     this.renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.88;
+    this.renderer.toneMappingExposure = 0.96;
 
     this.scene = new THREE.Scene();
     this.backdrops = [
-      makeBackdropTex([[0, '#2c1f25'], [0.52, '#130d11'], [1, '#070507']]),
+      makeBackdropTex([[0, '#342c38'], [0.55, '#1b202d'], [1, '#0e131d']]),
       makeBackdropTex([[0, '#fcf8f2'], [0.65, '#efe6da'], [1, '#dfd2c0']]),
-      makeBackdropTex([[0, '#091f2e'], [0.52, '#040e16'], [1, '#020509']])
+      makeBackdropTex([[0, '#0f3045'], [0.55, '#071a28'], [1, '#040c14']])
     ];
     this.scene.background = this.backdrops[0];
 
@@ -151,9 +151,16 @@ export class ShoulderViewer {
     try {
       const w = Math.max(1, this.stageEl.clientWidth);
       const h = Math.max(1, this.stageEl.clientHeight);
-      this.composer = new EffectComposer(this.renderer);
+      const pr = this.renderer.getPixelRatio();
+      const rt = new THREE.WebGLRenderTarget(w * pr, h * pr, {
+        type: THREE.HalfFloatType,
+        samples: this.renderer.capabilities.isWebGL2 ? 4 : 0
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.14, 0.36, 0.94);
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.44, 0.88);
       this.composer.addPass(this.bloom);
       this.composer.addPass(new OutputPass());
     } catch {
@@ -165,37 +172,40 @@ export class ShoulderViewer {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.38;
+    if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.50;
 
-    new RGBELoader().load(
-      './assets/studio.hdr',
-      hdr => {
-        const envTex = pmrem.fromEquirectangular(hdr).texture;
-        this.scene.environment = envTex;
-        if ('environmentIntensity' in this.scene) {
-          this.scene.environmentIntensity = this.lookMode === 1 ? 0.56 : this.lookMode === 2 ? 0.24 : 0.44;
-        }
-        hdr.dispose();
-        pmrem.dispose();
-      },
-      undefined,
-      () => { pmrem.dispose(); }
-    );
+    this.envReady = new Promise(resolve => {
+      new RGBELoader().load(
+        './assets/studio.hdr',
+        hdr => {
+          const envTex = pmrem.fromEquirectangular(hdr).texture;
+          this.scene.environment = envTex;
+          if ('environmentIntensity' in this.scene) {
+            this.scene.environmentIntensity = this.lookMode === 1 ? 0.56 : this.lookMode === 2 ? 0.28 : 0.50;
+          }
+          hdr.dispose();
+          pmrem.dispose();
+          resolve(true);
+        },
+        undefined,
+        () => { pmrem.dispose(); resolve(false); }
+      );
+    });
 
-    this.hemiLight = new THREE.HemisphereLight(0xffe8d6, 0x160f14, 0.34);
+    this.hemiLight = new THREE.HemisphereLight(0xffe8d6, 0x160f14, 0.30);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff1e0, 1.48);
+    this.keyLight = new THREE.DirectionalLight(0xfff1e0, 1.68);
     this.keyLight.position.set(-28, 38, 46);
     this.camera.add(this.keyLight);
 
-    this.fillLight = new THREE.DirectionalLight(0x7aa0dc, 0.40);
+    this.fillLight = new THREE.DirectionalLight(0x7aa0dc, 0.36);
     this.fillLight.position.set(42, 12, 22);
     this.camera.add(this.fillLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xffc9b0, 1.22);
-    this.rimLight.position.set(16, 22, -48);
-    this.scene.add(this.rimLight);
+    this.rimLight = new THREE.DirectionalLight(0xffc9b0, 1.45);
+    this.rimLight.position.set(34, 26, -38);
+    this.camera.add(this.rimLight);
 
     const bgCv = document.createElement('canvas');
     bgCv.width = bgCv.height = 512;
@@ -218,6 +228,7 @@ export class ShoulderViewer {
     const ring = new THREE.Mesh(new THREE.RingGeometry(24, 24.3, 96), this.ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(-8, -72.9, 2);
+    this.ring = ring;
     this.scene.add(ring);
   }
 
@@ -301,7 +312,7 @@ export class ShoulderViewer {
     const matSkinDepth = createSkinMaterial(this.sharedU);
     matSkinDepth.colorWrite = false;
     matSkinDepth.depthWrite = true;
-    matSkinDepth.transparent = false;
+    matSkinDepth.transparent = true;
 
     this.baseMats = { matBone, matBoneCart, matBoneL, matArt, matVein, matNerveDyn, matCordDyn, matCordLbs, matBrain, matSkin, matSkinDepth };
     this.pickables = [];
@@ -611,40 +622,126 @@ export class ShoulderViewer {
     document.body.classList.toggle('mood-light', mode === 1);
     document.body.classList.toggle('mood-xray', mode === 2);
     if (mode === 1) {
-      this.hemiLight.intensity = 0.54;
-      this.keyLight.intensity = 1.38;
-      this.fillLight.intensity = 0.56;
-      this.rimLight.intensity = 0.72;
-      this.renderer.toneMappingExposure = 0.94;
+      this.hemiLight.intensity = 0.50;
+      this.keyLight.intensity = 1.48;
+      this.fillLight.intensity = 0.54;
+      this.rimLight.intensity = 0.78;
+      this.renderer.toneMappingExposure = 0.96;
       this.pedestal.visible = false;
       this.ringMat.color.set(0x7c6f60);
       this.ringMat.opacity = 0.16;
-      if (this.bloom) this.bloom.strength = 0.04;
+      if (this.bloom) {
+        this.bloom.strength = 0.03;
+        this.bloom.radius = 0.32;
+        this.bloom.threshold = 0.96;
+      }
     } else if (mode === 2) {
-      this.hemiLight.intensity = 0.16;
-      this.keyLight.intensity = 0.62;
-      this.fillLight.intensity = 0.32;
-      this.rimLight.intensity = 1.15;
-      this.renderer.toneMappingExposure = 1.08;
+      this.hemiLight.intensity = 0.14;
+      this.keyLight.intensity = 0.72;
+      this.fillLight.intensity = 0.34;
+      this.rimLight.intensity = 1.28;
+      this.renderer.toneMappingExposure = 1.02;
       this.pedestal.visible = false;
       this.ringMat.color.set(0x2898c8);
       this.ringMat.opacity = 0.28;
-      if (this.bloom) this.bloom.strength = 0.22;
+      if (this.bloom) {
+        this.bloom.strength = 0.26;
+        this.bloom.radius = 0.52;
+        this.bloom.threshold = 0.82;
+      }
     } else {
-      this.hemiLight.intensity = 0.34;
-      this.keyLight.intensity = 1.48;
-      this.fillLight.intensity = 0.40;
-      this.rimLight.intensity = 1.22;
-      this.renderer.toneMappingExposure = 0.88;
+      this.hemiLight.intensity = 0.30;
+      this.keyLight.intensity = 1.68;
+      this.fillLight.intensity = 0.36;
+      this.rimLight.intensity = 1.45;
+      this.renderer.toneMappingExposure = 0.96;
       this.pedestal.visible = true;
       this.ringMat.color.set(0x8f747d);
       this.ringMat.opacity = 0.22;
-      if (this.bloom) this.bloom.strength = 0.14;
+      if (this.bloom) {
+        this.bloom.strength = 0.16;
+        this.bloom.radius = 0.44;
+        this.bloom.threshold = 0.88;
+      }
     }
     if ('environmentIntensity' in this.scene) {
-      this.scene.environmentIntensity = mode === 1 ? 0.56 : mode === 2 ? 0.24 : 0.44;
+      this.scene.environmentIntensity = mode === 1 ? 0.56 : mode === 2 ? 0.28 : 0.50;
     }
     this._applyLayerState(); // CRITICAL: flips X-Ray bone/muscle translucency immediately!
+  }
+
+  setDermOpacity(val) {
+    const u = this.baseMats?.matSkin?.userData?.u;
+    if (u && u.uDermOpacity) u.uDermOpacity.value = val;
+  }
+
+  setFloorVisible(on) {
+    const vis = !!on;
+    if (this.pedestal) this.pedestal.visible = vis;
+    if (this.ring) this.ring.visible = vis;
+  }
+
+  setDeterministicMode(on) {
+    this.deterministicMode = !!on;
+    if (this.deterministicMode) {
+      if (this._raf) {
+        cancelAnimationFrame(this._raf);
+        this._raf = null;
+      }
+      this.controls.enableDamping = false;
+      this.camAnim = null;
+      this.demoOn = false;
+    } else {
+      this.controls.enableDamping = true;
+      if (!this._raf && this.rig) this._startLoop();
+    }
+  }
+
+  renderFrameAt(sec) {
+    if (!this.rig) return;
+    this.applyPoseNow(this.currentPose, sec, true);
+    const pulse = RM ? 0.8 : 0.62 + 0.38 * Math.sin(sec * 5.2);
+    this.sharedU.uTime.value = sec;
+    this.sharedU.uPulse.value = pulse;
+
+    if (this.layers.signals && this.metrics) {
+      const painAmt = this.tosMode === 'neuro' ? clamp((this.metrics.irr - 0.18) / 0.75, 0, 1) : 0;
+      this.sharedU.uBrainGlow.value.set(
+        0.35 + 0.45 * Math.pow(0.5 + 0.5 * Math.sin(sec * 3.8), 2),
+        painAmt * (0.45 + 0.55 * Math.pow(0.5 + 0.5 * Math.sin(sec * 7.2), 2)),
+        0.30 + 0.40 * Math.pow(0.5 + 0.5 * Math.sin(sec * 2.9 + 1.0), 2)
+      );
+    } else {
+      this.sharedU.uBrainGlow.value.set(0, 0, 0);
+    }
+
+    if (this.flows) {
+      this.flows.updateUniforms(sec, this.metrics, this.tosMode, this.lookMode, this.layers.signals, this.layers.blood);
+    }
+
+    if (this.lig && this.metrics) {
+      const m = this.metrics;
+      this.lig.update({
+        cc: { pos: m.ccCenter, sev: m.ccSev, line: m.ccLine },
+        is: { pos: m.isCenter, sev: m.isSev },
+        sa: { pos: m.saCenter, sev: m.saSev, line: m.saLine },
+        pm: { pos: m.pmCenter, sev: m.pmSev },
+        ss: { pos: m.ssCenter, sev: m.ssSev },
+        cu: { pos: m.cuCenter, sev: m.cuSev },
+        ct: { pos: m.ctCenter, sev: m.ctSev },
+        saSev: m.saSev,
+        time: sec,
+        pulse,
+        showPinchZones: this.layers.pinchZones
+      });
+    }
+
+    this.camera.lookAt(this.controls.target);
+    this.camera.updateMatrixWorld(true);
+    this._sortTransparentMuscles();
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
+    this._updateLabels();
   }
 
   setTosMode(modeId) {
@@ -801,7 +898,7 @@ export class ShoulderViewer {
   setRhythm(on) { this.rhythmOn = !!on; this.dirtyPose = true; }
   setDemo(on) { this.demoOn = !!on; this.demoLast = performance.now(); }
 
-  applyPoseNow(pose, sec = 0) {
+  applyPoseNow(pose, sec = 0, forceUi = false) {
     if (!this.rig) return;
     const effPose = this.rhythmOn && this.activePreset === null ? ShoulderRig.withRhythm(pose) : pose;
     const breathSpeed = this.breathMode === 'chest' ? 2.4 : 1.05;
@@ -851,7 +948,7 @@ export class ShoulderViewer {
     }
 
     const nowMs = performance.now();
-    if (this.cb.onMetrics && (sec === 0 || nowMs - this.lastMetricsUi > 85)) {
+    if (this.cb.onMetrics && (forceUi || sec === 0 || nowMs - this.lastMetricsUi > 85)) {
       this.lastMetricsUi = nowMs;
       this.cb.onMetrics(m, effPose);
     }
@@ -908,10 +1005,15 @@ export class ShoulderViewer {
   resize() {
     const w = Math.max(1, this.stageEl.clientWidth);
     const h = Math.max(1, this.stageEl.clientHeight);
+    const pr = Math.min(2, devicePixelRatio || 1);
+    this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    if (this.composer) { this.composer.setSize(w, h); this.bloom.setSize(w, h); }
+    if (this.composer) {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
   }
 
   _updateLabels() {
@@ -998,8 +1100,10 @@ export class ShoulderViewer {
   }
 
   _startLoop() {
+    if (this.deterministicMode) return;
     const order = ['off', 'set', 'forced', 'overhead', 'desk', 'stretch', 'tote', 'phone', 'roos', 'chintuck', 'wallslide', 'nerveglide'];
     const tick = t => {
+      if (this.deterministicMode) { this._raf = null; return; }
       this._raf = requestAnimationFrame(tick);
       const sec = t * 0.001;
 
