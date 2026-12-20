@@ -19,7 +19,7 @@ def cluster(V, F, cell):
     used = np.unique(G); rm = -np.ones(len(NV), np.int64); rm[used] = np.arange(len(used))
     return NV[used].astype(np.float32), rm[G]
 
-CELL = {'brain': .3, 'muscle': .17, 'skin': .45, 'vessel': .1, 'bone': .1, 'boneL': .3}
+CELL = {'brain': .3, 'muscle': .17, 'skin': .28, 'vessel': .1, 'bone': .1, 'boneL': .3}
 parts = []; seen = set()
 for p in META:
     if p['name'] in seen: continue
@@ -59,6 +59,45 @@ def weights(V):
     W = 1.0 / (D ** 4 + .05); W[:, 1:] *= (D[:, 1:] < 9)
     idx = np.argsort(-W, 1)[:, :4]; w = np.take_along_axis(W, idx, 1); w /= w.sum(1, keepdims=True)
     return idx.astype(np.uint8), np.round(w * 255).astype(np.uint8)
+
+# skin: keep ONLY the outer manifold connected shell (signed_vol > 0), drop inner wall before clustering!
+def keep_outer_shell(V, F):
+    from collections import deque
+    n = len(V); nf = len(F)
+    adj = [[] for _ in range(n)]
+    for fi in range(nf):
+        a, b, c = int(F[fi, 0]), int(F[fi, 1]), int(F[fi, 2])
+        adj[a].append(fi); adj[b].append(fi); adj[c].append(fi)
+    seen = np.zeros(nf, dtype=bool)
+    best_vol, best_tris = -1.0, None
+    for s in range(nf):
+        if seen[s]: continue
+        q = deque([s]); seen[s] = True; comp = [s]
+        while q:
+            fi = q.popleft()
+            for v in F[fi]:
+                for nb in adj[int(v)]:
+                    if not seen[nb]:
+                        seen[nb] = True; q.append(nb); comp.append(nb)
+        if len(comp) < 500: continue
+        Fc = F[comp]
+        t = V[Fc]
+        vol = float(np.sum(np.cross(t[:, 0], t[:, 1]) * t[:, 2]) / 6.0)
+        if vol > best_vol:
+            best_vol = vol; best_tris = Fc
+    print('skin outer shell vol:', round(best_vol, 1), 'tris:', len(best_tris), 'from', nf)
+    used = np.unique(best_tris); rm = -np.ones(n, np.int64); rm[used] = np.arange(len(used))
+    return V[used].astype(np.float32), rm[best_tris]
+
+for p in parts:
+    if p['cat'] == 'skin':
+        # Re-read unclustered raw skin to strip inner shell BEFORE voxel clustering!
+        raw_sk = next(m for m in META if lo(m['name']) == 'skin')
+        Vs = conv(Z[raw_sk['id'] + '_v']) - O; Fs = Z[raw_sk['id'] + '_f'].astype(np.int64)
+        if sx < 0: Fs = Fs[:, [0, 2, 1]]
+        Vs, Fs = keep_outer_shell(Vs, Fs)
+        Vs, Fs = cluster(Vs, Fs, CELL['skin'])
+        p['V'], p['F'] = Vs, Fs
 
 # skin: keep the right upper quadrant and the arm
 sk = find(exact='skin'); C = sk['V'][sk['F']].mean(1)

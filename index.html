@@ -2,8 +2,8 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shoulder, Muscle & Nerve 3D Atlas</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shoulder &amp; Nerve 3D Atlas</title>
 <link rel="stylesheet" href="./style.css">
 <script type="importmap">
 {
@@ -15,30 +15,136 @@
 </script>
 </head>
 <body>
-<main class="app">
+<main class="app" id="app-shell">
   <section class="stage" id="stage">
-    <canvas id="view" role="img" aria-label="Interactive 3D BodyParts3D model of right shoulder, neck, arm, muscles, vessels, and brachial plexus nerves"></canvas>
+    <canvas id="view" role="img" aria-label="Interactive 3D BodyParts3D model of right shoulder, neck, arm, muscles, ligaments, vessels, brain, and brachial plexus nerves"></canvas>
+    <div class="stage-vignette"></div>
     <div class="labels" id="labels" aria-hidden="true"></div>
 
-    <div class="topbar">
-      <div class="views" id="views" role="group" aria-label="Camera views"></div>
-      <div class="alert-pill warn" id="alert-pill" aria-live="polite">
-        <span class="dot"></span>
-        <span id="alert-text">Loading...</span>
+    <!-- 2-Island Decluttered Top Bar + Slim Status Sub-Row -->
+    <div class="hud-top">
+      <div class="topbar">
+        <!-- Island 1: Camera Capsule -->
+        <div class="topbar-left">
+          <div class="capsule views-capsule">
+            <div class="views" id="views" role="group" aria-label="Camera views"></div>
+            <span class="cap-sep" aria-hidden="true"></span>
+            <div class="distal-wrap" id="distal-wrap">
+              <button type="button" class="distal-btn" id="distal-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="distal-menu" title="Arm, elbow, wrist and hand views">
+                <span id="distal-label">Arm–Hand</span>
+                <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 4.4 6 7.8l3.4-3.4" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="distal-menu" id="distal-menu" role="menu" aria-label="Distal camera views" hidden>
+                <button type="button" role="menuitem" data-view="arm" aria-pressed="false"><span>Arm</span><kbd>5</kbd></button>
+                <button type="button" role="menuitem" data-view="elbow" aria-pressed="false"><span>Elbow</span><kbd>6</kbd></button>
+                <button type="button" role="menuitem" data-view="wrist" aria-pressed="false"><span>Wrist</span><kbd>7</kbd></button>
+                <button type="button" role="menuitem" data-view="hand" aria-pressed="false"><span>Hand</span><kbd>8</kbd></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Island 2: Controls Capsule -->
+        <div class="topbar-right">
+          <div class="capsule controls-capsule">
+            <div class="mood-group" id="mood-group" role="group" aria-label="Visual mode" data-active="0">
+              <i class="mood-thumb" id="mood-thumb" aria-hidden="true"></i>
+              <button type="button" data-mood="0" aria-pressed="true" title="Dark Studio">Studio</button>
+              <button type="button" data-mood="1" aria-pressed="false" title="Atlas Light">Atlas</button>
+              <button type="button" data-mood="2" aria-pressed="false" title="Diagnostic X-Ray">X-Ray</button>
+            </div>
+            <span class="cap-sep" aria-hidden="true"></span>
+            <button type="button" class="pill-btn icon-pill" id="btn-turntable" aria-pressed="false" title="Slow camera orbit (C)">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.46-3.54" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/><path d="M11.6 2.3v2.3H9.3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Orbit</span>
+            </button>
+            <button type="button" class="pill-btn icon-pill" id="btn-share" aria-pressed="false" title="Copy shareable link to this pose &amp; view">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.4v7.4M5.3 5.1 8 2.4l2.7 2.7" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.2 8.7v3.5a1.2 1.2 0 0 0 1.2 1.2h7.2a1.2 1.2 0 0 0 1.2-1.2V8.7" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+              <span>Share</span>
+            </button>
+            <button type="button" class="pill-btn icon-pill" id="btn-max3d" aria-pressed="false" title="Expand 3D canvas">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 2.8h3.4v3.4M13.2 9.8v3.4H9.8M2.8 9.8v3.4h3.4" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Full 3D</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Slim Status Sub-Row -->
+      <div class="status-strip">
+        <button type="button" class="alert-pill warn" id="alert-pill" aria-live="polite" title="Click to cycle focus through tight pinch tunnels">
+          <span class="dot"></span>
+          <span id="alert-text">Loading...</span>
+          <svg class="alert-focus-ico" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/><circle cx="7" cy="7" r="1.4" fill="currentColor"/></svg>
+        </button>
+        <button type="button" class="pill-btn breath-pill" id="btn-breath" aria-pressed="false" title="Compare belly breathing vs shallow chest breathing">
+          <svg class="breath-wave" viewBox="0 0 22 12" aria-hidden="true"><path d="M1 6c2.5-4.4 5-4.4 7.5 0s5 4.4 7.5 0 4-3 5-1" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg>
+          <span id="breath-text">Breath: Belly</span>
+        </button>
       </div>
     </div>
 
     <div class="hover-tip" id="hover-tip" hidden></div>
 
-    <div class="stage-foot">
-      <div class="legend">
-        <span class="lg"><i class="sw calm"></i>Calm nerve</span>
-        <span class="lg"><i class="sw pinch"></i>Pinched / tense</span>
-        <span class="lg"><i class="sw touch"></i>Touch signal</span>
-        <span class="lg"><i class="sw art"></i>Artery</span>
-        <span class="lg"><i class="sw vein"></i>Vein</span>
+    <!-- Floating VisionOS Glass Telemetry HUD (bottom-left, visible in Full 3D) -->
+    <div class="telemetry-hud" id="telemetry-hud" role="region" aria-label="Live nerve clearance telemetry">
+      <button type="button" class="thud-item" data-focus="cc" title="Focus costoclavicular tunnel (collarbone–rib 1)">
+        <div class="thud-top">
+          <span class="thud-lbl">CC gap</span>
+          <strong class="thud-val" id="hud-cc">—</strong>
+        </div>
+        <div class="thud-bar"><i id="hud-b-cc"></i></div>
+      </button>
+      <button type="button" class="thud-item" data-focus="sa" title="Focus subacromial tunnel (roof–arm bone)">
+        <div class="thud-top">
+          <span class="thud-lbl">SA gap</span>
+          <strong class="thud-val" id="hud-sa">—</strong>
+        </div>
+        <div class="thud-bar"><i id="hud-b-sa"></i></div>
+      </button>
+      <button type="button" class="thud-item" data-focus="tr" title="Focus brachial plexus traction stretch">
+        <div class="thud-top">
+          <span class="thud-lbl">Stretch</span>
+          <strong class="thud-val" id="hud-st">—</strong>
+        </div>
+        <div class="thud-bar"><i id="hud-b-st"></i></div>
+      </button>
+      <button type="button" class="thud-item thud-tunnels" id="hud-tunnels-btn" data-focus="cycle" title="Cycle focus through tight tunnels">
+        <div class="thud-top">
+          <span class="thud-lbl">Tunnels</span>
+          <span class="thud-tc-wrap">
+            <i class="thud-dot" id="hud-tc-dot"></i>
+            <strong class="thud-val" id="hud-tc">0/7</strong>
+          </span>
+        </div>
+        <span class="thud-sub" id="hud-tc-sub">Tap to cycle</span>
+      </button>
+    </div>
+
+    <!-- Bottom-Right Compact Help Popover -->
+    <div class="help-wrap" id="help-wrap">
+      <div class="help-pop" id="help-pop" role="dialog" aria-label="Legend and keyboard shortcuts" hidden>
+        <div class="help-sec-title">Color legend</div>
+        <div class="help-legend">
+          <span class="lg"><i class="sw calm"></i>Calm nerve</span>
+          <span class="lg"><i class="sw pinch"></i>Pinch / tunnel</span>
+          <span class="lg"><i class="sw touch"></i>Touch signal</span>
+          <span class="lg"><i class="sw art"></i>Artery</span>
+          <span class="lg"><i class="sw vein"></i>Vein</span>
+        </div>
+        <div class="help-sec-title">Keyboard shortcuts</div>
+        <div class="help-keys">
+          <div><kbd>1–9</kbd><span>Camera views</span></div>
+          <div><kbd>C</kbd><span>Orbit camera</span></div>
+          <div><kbd>L</kbd><span>Toggle labels</span></div>
+          <div><kbd>M</kbd><span>Play A↔B morph</span></div>
+          <div><kbd>Space</kbd><span>Play / pause motion</span></div>
+          <div><kbd>R</kbd><span>Reset Back view</span></div>
+          <div><kbd>Esc</kbd><span>Close dialog</span></div>
+        </div>
+        <div class="help-foot">Drag · Scroll · Click part · Keys 1–9 / C / L / M / Space</div>
       </div>
-      <span class="hint-pill">Drag to turn · Scroll to zoom · Click any part</span>
+      <button type="button" class="help-btn" id="btn-help" aria-expanded="false" aria-controls="help-pop" aria-label="Legend and keyboard shortcuts" title="Legend &amp; shortcuts (?)">?</button>
     </div>
 
     <div class="loading" id="loading">
@@ -50,23 +156,71 @@
 
   <aside class="panel">
     <header class="panel-head">
-      <h1>Shoulder &amp; Nerve Atlas</h1>
-      <p class="sub">Real BodyParts3D 4.0 anatomy · 391 parts · live biomechanics</p>
+      <div class="panel-head-title">
+        <h1>Shoulder &amp; Nerve Atlas</h1>
+        <p class="sub">BodyParts3D 4.0 · 7 pinch tunnels · live biomechanics</p>
+      </div>
+      <button type="button" class="safety-pill" id="btn-safety" title="When to seek urgent medical care">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9 3 3.9v3.8c0 3.2 2.15 5.65 5 6.45 2.85-.8 5-3.25 5-6.45V3.9L8 1.9Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M8 5.2v5.2M5.4 7.8h5.2" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+        <span>Red flags</span>
+      </button>
     </header>
 
     <nav class="tabs" id="tabs" role="tablist">
-      <button role="tab" data-tab="postures" aria-selected="true">Postures</button>
-      <button role="tab" data-tab="angles" aria-selected="false">Angles</button>
-      <button role="tab" data-tab="layers" aria-selected="false">Layers</button>
-      <button role="tab" data-tab="inspect" aria-selected="false">Inspect</button>
+      <button type="button" role="tab" data-tab="postures" aria-selected="true">Postures</button>
+      <button type="button" role="tab" data-tab="symptoms" aria-selected="false">Symptoms</button>
+      <button type="button" role="tab" data-tab="angles" aria-selected="false">Angles</button>
+      <button type="button" role="tab" data-tab="layers" aria-selected="false">Layers</button>
+      <button type="button" role="tab" data-tab="inspect" aria-selected="false">Inspect</button>
     </nav>
 
     <div class="panel-body">
       <!-- POSTURES -->
       <section class="tab-pane" id="tab-postures">
-        <div class="preset-grid" id="preset-grid" role="group" aria-label="Posture presets"></div>
-        <div class="site-pills" id="site-pills"></div>
+        <!-- Compact 4-pill Category Switcher + Single-Line Preset Grid -->
+        <div class="preset-cats" id="preset-cats" role="tablist" aria-label="Posture categories">
+          <button type="button" role="tab" data-cat="core" aria-selected="true">Core</button>
+          <button type="button" role="tab" data-cat="trigger" aria-selected="false">Triggers</button>
+          <button type="button" role="tab" data-cat="test" aria-selected="false">Tests</button>
+          <button type="button" role="tab" data-cat="relief" aria-selected="false">Relief</button>
+        </div>
+        <div class="preset-grid" id="preset-grid"></div>
 
+        <!-- Clickable Pinch-Tunnel Pills -->
+        <div class="site-pills" id="site-pills" role="group" aria-label="Pinch tunnel status"></div>
+
+        <!-- Live A↔B Posture Morph Scrubber -->
+        <div class="morph-card" id="morph-card">
+          <div class="morph-head">
+            <div class="morph-endpoints">
+              <span class="morph-badge">A</span>
+              <span class="morph-lbl" id="morph-a-lbl">Blade off ribs</span>
+              <span class="morph-arrow" aria-hidden="true">↔</span>
+              <span class="morph-badge">B</span>
+              <span class="morph-lbl" id="morph-b-lbl">Blade set flat</span>
+            </div>
+            <div class="morph-pins">
+              <button type="button" class="mini-btn" id="btn-pin-a" title="Pin current pose as A">Pin A</button>
+              <button type="button" class="mini-btn" id="btn-pin-b" title="Pin current pose as B">Pin B</button>
+            </div>
+          </div>
+          <div class="morph-track-row">
+            <button type="button" class="morph-play" id="btn-morph" aria-pressed="false" title="Animate between A and B (M)">▶ Morph</button>
+            <input type="range" id="sl-morph" min="0" max="1" step="0.005" value="0" aria-label="Morph posture between A and B">
+          </div>
+          <div class="morph-deltas" id="morph-deltas" aria-live="polite"></div>
+        </div>
+
+        <!-- Interactive 8-Muscle Tension Mini-Heatmap (4×2) -->
+        <div class="heatmap-wrap">
+          <div class="group-title-row">
+            <span class="group-title">Muscle load map</span>
+            <span class="group-hint">Tap to inspect</span>
+          </div>
+          <div class="muscle-heatmap" id="muscle-heatmap" role="group" aria-label="8-muscle tension heatmap"></div>
+        </div>
+
+        <!-- Posture Story Card -->
         <article class="story-card">
           <h2 id="story-title"></h2>
           <p id="story-summary"></p>
@@ -74,6 +228,7 @@
           <p class="tip" id="story-tip"></p>
         </article>
 
+        <!-- Full 5 Meters -->
         <div class="meters" aria-live="polite">
           <div class="meter-row">
             <div class="meter-head"><span>Costoclavicular gap (collarbone–rib 1)</span><strong id="v-cc">—</strong></div>
@@ -82,6 +237,10 @@
           <div class="meter-row">
             <div class="meter-head"><span>Subacromial gap (roof–arm bone)</span><strong id="v-sa">—</strong></div>
             <div class="bar"><i id="b-sa"></i></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Interscalene gap (neck triangle)</span><strong id="v-is">—</strong></div>
+            <div class="bar"><i id="b-is"></i></div>
           </div>
           <div class="meter-row">
             <div class="meter-head"><span>Brachial plexus stretch</span><strong id="v-stretch">—</strong></div>
@@ -93,21 +252,62 @@
           </div>
         </div>
 
+        <!-- Before / After Snapshot -->
+        <div class="action-row snap-row">
+          <button type="button" class="btn" id="btn-snap">Save "before" snapshot</button>
+          <button type="button" class="btn btn-compact" id="btn-clear-snap" hidden>Clear</button>
+        </div>
+        <div class="compare-box" id="compare-box" hidden>
+          <strong class="compare-title">Before vs Now</strong>
+          <div class="compare-grid" id="compare-grid"></div>
+        </div>
+
         <p class="credit-note">
-          Gap &amp; stretch readings update live from deformed 3D bone meshes (BodyParts3D 4.0, DBCLS).
-          Use for clear visual learning; not a clinical diagnosis.
+          Live clearances computed from deformed BodyParts3D 4.0 meshes (DBCLS). Educational visual guide, not a diagnosis.
         </p>
+      </section>
+
+      <!-- SYMPTOMS -->
+      <section class="tab-pane" id="tab-symptoms" hidden>
+        <div class="group-title">Where do you feel tingling or ache?</div>
+        <div id="symptom-picker"></div>
+        <article class="story-card sym-detail-card" id="symptom-detail" hidden>
+          <h2 id="sym-title"></h2>
+          <p class="sym-nerve-line" id="sym-nerve"></p>
+          <p id="sym-explain"></p>
+          <div class="sym-actions">
+            <button type="button" class="btn" id="btn-sym-trigger">Show trigger pose</button>
+            <button type="button" class="btn btn-relief" id="btn-sym-relief">Show relief</button>
+            <button type="button" class="btn btn-focus" id="btn-sym-focus">Focus pinch tunnel</button>
+          </div>
+        </article>
+
+        <div class="group-title">Thoracic Outlet (TOS) subtype</div>
+        <div class="seg-3" id="tos-group" role="group" aria-label="TOS subtype">
+          <button type="button" data-tos="neuro" aria-pressed="true">Neurogenic</button>
+          <button type="button" data-tos="venous" aria-pressed="false">Venous</button>
+          <button type="button" data-tos="arterial" aria-pressed="false">Arterial</button>
+        </div>
+        <article class="story-card tos-card">
+          <h2 id="tos-title"></h2>
+          <p id="tos-desc"></p>
+          <p class="tip" id="tos-signs"></p>
+        </article>
       </section>
 
       <!-- ANGLES -->
       <section class="tab-pane" id="tab-angles" hidden>
         <div class="action-row">
-          <button class="btn" id="btn-reset">Reset neutral</button>
-          <button class="btn" id="btn-demo">Auto cycle</button>
+          <button type="button" class="btn" id="btn-reset">Reset neutral</button>
+          <button type="button" class="btn" id="btn-demo">Auto cycle</button>
         </div>
-        <label class="toggle-row" style="margin-bottom:10px">
+        <label class="toggle-row" style="margin-bottom:6px">
           <span>Natural scapulohumeral rhythm (2:1)</span>
           <input type="checkbox" id="chk-rhythm" checked>
+        </label>
+        <label class="toggle-row" style="margin-bottom:10px">
+          <span>Play test / relief / breathing motion</span>
+          <input type="checkbox" id="chk-play" checked>
         </label>
         <div id="slider-list"></div>
       </section>
@@ -120,17 +320,17 @@
             <output id="out-peel">Full</output>
           </div>
           <input type="range" id="sl-peel" min="0" max="1" step="0.01" value="0">
-          <div class="slider-hint">Drag right to peel outer muscles, then deep rotator cuff &amp; scalenes</div>
+          <div class="slider-hint">Fade outer muscles, then deep rotator cuff &amp; scalenes</div>
         </div>
         <div class="slider-item">
           <div class="slider-top">
-            <label for="sl-skin">Skin ghost silhouette</label>
+            <label for="sl-skin">Skin ghost &amp; dermatome shell</label>
             <output id="out-skin">10%</output>
           </div>
-          <input type="range" id="sl-skin" min="0" max="0.45" step="0.01" value="0.10">
+          <input type="range" id="sl-skin" min="0" max="0.50" step="0.01" value="0.10">
         </div>
 
-        <div class="section-label">Anatomy layers</div>
+        <div class="group-title">Anatomy layers</div>
         <label class="toggle-row"><span>Bones (right + spine + skull)</span><input type="checkbox" id="ly-bones" checked></label>
         <label class="toggle-row"><span>Left side reference skeleton</span><input type="checkbox" id="ly-left" checked></label>
         <label class="toggle-row"><span>Outer muscles (traps, deltoid, pec)</span><input type="checkbox" id="ly-msup" checked></label>
@@ -140,35 +340,48 @@
         <label class="toggle-row"><span>Brachial plexus, nerves &amp; cord</span><input type="checkbox" id="ly-nerves" checked></label>
         <label class="toggle-row"><span>Brain (S1 / M1 / thalamus)</span><input type="checkbox" id="ly-brain" checked></label>
 
-        <div class="section-label">Overlays</div>
-        <label class="toggle-row"><span>Anatomical labels</span><input type="checkbox" id="ly-labels" checked></label>
+        <div class="group-title">Clinical overlays</div>
+        <label class="toggle-row"><span>Anatomical labels (L)</span><input type="checkbox" id="ly-labels" checked></label>
         <label class="toggle-row"><span>Nerve impulses (touch, pain, motor)</span><input type="checkbox" id="ly-signals" checked></label>
         <label class="toggle-row"><span>Blood flow particles</span><input type="checkbox" id="ly-blood" checked></label>
-        <label class="toggle-row"><span>Pinch-zone glowing rings</span><input type="checkbox" id="ly-pinch" checked></label>
+        <label class="toggle-row"><span>All 7 pinch-tunnel halos</span><input type="checkbox" id="ly-pinch" checked></label>
       </section>
 
       <!-- INSPECT -->
       <section class="tab-pane" id="tab-inspect" hidden>
         <div class="inspect-empty" id="inspect-empty">
-          Click any bone, muscle, nerve, vessel, or brain region in the 3D view to inspect its name, role, and live tension.
+          Click any bone, muscle, nerve, vessel, or brain region in the 3D view to inspect its role, live tension, and referred-pain zone.
         </div>
         <div class="inspect-card" id="inspect-card" hidden>
           <span class="inspect-badge" id="ins-cat"></span>
           <h3 id="ins-name"></h3>
           <p id="ins-note"></p>
+          <p class="ins-ref" id="ins-ref" hidden></p>
           <div class="meter-row" id="ins-tens-wrap" hidden style="margin-bottom:12px">
             <div class="meter-head"><span>Current muscle load</span><strong id="ins-val"></strong></div>
             <div class="bar"><i id="ins-bar"></i></div>
           </div>
           <div class="action-row" style="margin-bottom:0">
-            <button class="btn" id="btn-isolate">Isolate (X-ray)</button>
-            <button class="btn" id="btn-clear-sel">Clear</button>
+            <button type="button" class="btn" id="btn-isolate">Isolate (X-ray)</button>
+            <button type="button" class="btn" id="btn-clear-sel">Clear</button>
           </div>
         </div>
       </section>
     </div>
   </aside>
 </main>
+
+<!-- Safety Red-Flag Modal -->
+<div class="modal-backdrop" id="safety-modal" hidden role="dialog" aria-modal="true" aria-labelledby="rf-heading">
+  <div class="modal">
+    <h2 id="rf-heading">When to see a doctor promptly</h2>
+    <p class="sub">Most neck and shoulder tingling relates to posture and muscle load. Seek prompt medical review if you notice any sign below:</p>
+    <div class="rf-list" id="rf-list"></div>
+    <p class="credit-note" style="margin:0 0 12px">Educational anatomy atlas only — not a medical diagnosis or treatment plan.</p>
+    <button type="button" class="btn" id="btn-rf-close" style="width:100%">Close</button>
+  </div>
+</div>
+
 <script type="module" src="./src/app.js"></script>
 </body>
 </html>

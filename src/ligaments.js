@@ -2,10 +2,10 @@
 // subacromial bursa & volumetric 3D pinch-zone indicators anchored to BodyParts3D geometry.
 import * as THREE from 'three';
 
-const BONE_COUNT = 9;
+const BONE_COUNT = 10;
 
 // -----------------------------------------------------------------------------
-// GPU 9-bone Linear Blend Skinning shader chunks (matches src/shaders.js exactly)
+// GPU 10-bone Linear Blend Skinning shader chunks (matches src/shaders.js)
 // -----------------------------------------------------------------------------
 const SKIN_DECL = /* glsl */ `
 attribute vec4 aSkinIdx;
@@ -82,13 +82,18 @@ function createLigamentMaterial(shared, tex, {
   tint = 0xf4eee0,
   uvScale = [1.2, 1.0],
   isCapsule = false,
-  isLabrum = false
+  isLabrum = false,
+  side = THREE.DoubleSide,
+  polygonOffset = false,
+  polygonOffsetFactor = 0,
+  polygonOffsetUnits = 0
 } = {}) {
   const localU = {
     uBone: shared.uBone,
     uBoneN: shared.uBoneN,
     uTime: shared.uTime,
     uPulse: shared.uPulse,
+    uLookMode: shared.uLookMode || { value: 0 },
     uTex: { value: tex.ligamentTex },
     uTint: { value: new THREE.Color(tint) },
     uUvScale: { value: new THREE.Vector2(uvScale[0], uvScale[1]) },
@@ -97,17 +102,20 @@ function createLigamentMaterial(shared, tex, {
 
   const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: isCapsule ? 0.34 : isLabrum ? 0.30 : 0.28,
+    roughness: isCapsule ? 0.26 : isLabrum ? 0.30 : 0.28,
     metalness: 0.0,
-    clearcoat: isCapsule ? 0.45 : 0.62,
-    clearcoatRoughness: isCapsule ? 0.30 : 0.22,
+    clearcoat: isCapsule ? 0.62 : 0.62,
+    clearcoatRoughness: isCapsule ? 0.20 : 0.22,
     sheen: 0.72,
     sheenRoughness: 0.38,
     sheenColor: new THREE.Color(isLabrum ? 0xddeeff : 0xfff8eb),
     transparent,
     opacity,
     depthWrite,
-    side: THREE.DoubleSide
+    side,
+    polygonOffset,
+    polygonOffsetFactor,
+    polygonOffsetUnits
   });
 
   mat.userData.u = localU;
@@ -117,7 +125,8 @@ function createLigamentMaterial(shared, tex, {
       uTex: localU.uTex,
       uTint: localU.uTint,
       uUvScale: localU.uUvScale,
-      uAlpha: localU.uAlpha
+      uAlpha: localU.uAlpha,
+      uLookMode: localU.uLookMode
     });
 
     shader.fragmentShader = shader.fragmentShader
@@ -126,6 +135,7 @@ uniform sampler2D uTex;
 uniform vec3 uTint;
 uniform vec2 uUvScale;
 uniform float uAlpha;
+uniform float uLookMode;
 varying vec3 vRestPos;
 varying vec3 vWPos;
 varying vec3 vWNorm;
@@ -137,17 +147,29 @@ ${BUMP_HELPER}`)
   float fiber = ls.r;
   float sheen = ls.g;
   float org = ls.b;
+  float lightAmt = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
+  float xrayAmt = smoothstep(1.5, 2.0, uLookMode);
   vec3 cGroove = ${isLabrum ? 'vec3(0.24, 0.33, 0.40)' : isCapsule ? 'vec3(0.32, 0.30, 0.25)' : 'vec3(0.33, 0.29, 0.22)'};
   vec3 cCrest  = ${isLabrum ? 'vec3(0.52, 0.62, 0.68)' : isCapsule ? 'vec3(0.62, 0.58, 0.50)' : 'vec3(0.66, 0.60, 0.49)'};
   vec3 col = mix(cGroove, cCrest, smoothstep(0.18, 0.88, fiber)) * uTint;
   col *= mix(0.91, 1.07, org);
   col = mix(col, vec3(0.76, 0.72, 0.64), sheen * 0.22);
+  // Atlas Light (uLookMode == 1): slightly deeper contrast so bands read crisply on parchment
+  vec3 colLight = mix(cGroove * 0.56, cCrest * 0.80, smoothstep(0.14, 0.90, fiber)) * uTint;
+  colLight *= mix(0.90, 1.06, org);
+  col = mix(col, colLight, lightAmt);
+  // X-Ray (uLookMode == 2): cool translucent cyan-slate radiographic tissue
+  vec3 colXray = mix(vec3(0.06, 0.22, 0.32), vec3(0.28, 0.72, 0.88), smoothstep(0.18, 0.88, fiber));
+  col = mix(col, colXray, xrayAmt);
   ${isCapsule ? `
-  float band = smoothstep(0.55, 0.95, abs(sin(vLigUv.x * 6.28318 * 1.5 + 0.45))) * 0.28;
+  float band = smoothstep(0.60, 0.96, abs(sin(vLigUv.x * 6.28318 * 1.5 + 0.45))) * 0.22;
   vec3 Vc = normalize(cameraPosition - vWPos);
-  float fresC = pow(1.0 - max(abs(dot(normalize(vWNorm), Vc)), 0.0), 2.1);
-  diffuseColor.rgb = mix(col, vec3(0.72, 0.66, 0.56), band * 0.45 + fresC * 0.22);
-  diffuseColor.a *= clamp(uAlpha * (0.62 + 0.88 * fresC + band * 0.48 + fiber * 0.14), 0.08, 0.78);
+  float fresC = pow(1.0 - max(abs(dot(normalize(vWNorm), Vc)), 0.0), 2.0);
+  vec3 capRim = mix(vec3(0.76, 0.70, 0.60), vec3(0.32, 0.84, 1.0), xrayAmt);
+  vec3 smoothCol = mix(mix(cGroove, cCrest, smoothstep(0.28, 0.78, fiber)) * uTint, colLight, lightAmt);
+  smoothCol = mix(smoothCol, colXray, xrayAmt);
+  diffuseColor.rgb = mix(smoothCol, capRim, band * 0.42 + fresC * 0.28);
+  diffuseColor.a *= clamp(uAlpha * (0.64 + 0.86 * fresC + band * 0.42 + 0.10 * lightAmt), 0.08, 0.78);
   ` : `
   diffuseColor.rgb = col;
   diffuseColor.a *= uAlpha;
@@ -156,21 +178,27 @@ ${BUMP_HELPER}`)
       .replace('#include <roughnessmap_fragment>', /* glsl */ `#include <roughnessmap_fragment>
 {
   vec3 lr = texture2D(uTex, vLigUv * uUvScale).rgb;
-  roughnessFactor = mix(${isCapsule ? '0.46' : '0.40'}, ${isCapsule ? '0.20' : '0.16'}, lr.g);
+  roughnessFactor = mix(${isCapsule ? '0.32' : '0.40'}, ${isCapsule ? '0.16' : '0.16'}, lr.g);
 }`)
       .replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
 {
   float lh = texture2D(uTex, vLigUv * uUvScale).r;
-  normal = perturbBump(normal, vViewPosition, lh, ${isCapsule ? '0.045' : '0.065'});
+  float uvDamp = smoothstep(0.14, 0.015, length(fwidth(vLigUv)));
+  normal = perturbBump(normal, vViewPosition, lh, ${isCapsule ? '0.018' : '0.055'} * uvDamp);
 }`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
   float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 2.4);
-  totalEmissiveRadiance += diffuseColor.rgb * (${isCapsule ? '0.07 + 0.18 * fres' : '0.055 + 0.14 * fres'});
+  float lightAmtE = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
+  float xrayAmtE = smoothstep(1.5, 2.0, uLookMode);
+  vec3 baseEm = diffuseColor.rgb * (${isCapsule ? '0.07 + 0.18 * fres' : '0.055 + 0.14 * fres'});
+  float xGrid = 0.86 + 0.14 * sin(vRestPos.y * 4.5 + vRestPos.x * 3.2);
+  vec3 xrayEm = vec3(0.14, 0.78, 1.0) * (0.08 + 0.68 * pow(fres, 1.65)) * xGrid;
+  totalEmissiveRadiance += mix(baseEm, baseEm * 0.35, lightAmtE) + xrayEm * xrayAmtE;
 }`);
   };
-  mat.customProgramCacheKey = () => `bp3d_lig_${isCapsule ? 'cap' : isLabrum ? 'lab' : 'bnd'}`;
+  mat.customProgramCacheKey = () => `bp3d_lig_v3_${isCapsule ? 'cap' : isLabrum ? 'lab' : 'bnd'}_${side === THREE.FrontSide ? 'fs' : 'ds'}`;
   return mat;
 }
 
@@ -180,6 +208,7 @@ function createBursaMaterial(shared, tex) {
     uBoneN: shared.uBoneN,
     uTime: shared.uTime,
     uPulse: shared.uPulse,
+    uLookMode: shared.uLookMode || { value: 0 },
     uTex: { value: tex.ligamentTex },
     uInflame: { value: 0.0 }
   };
@@ -213,7 +242,8 @@ transformed = vec3(-16.42, -2.56, 1.02) + bDelta;`
     });
     Object.assign(shader.uniforms, {
       uTex: localU.uTex,
-      uInflame: localU.uInflame
+      uInflame: localU.uInflame,
+      uLookMode: localU.uLookMode
     });
 
     shader.fragmentShader = shader.fragmentShader
@@ -222,6 +252,7 @@ uniform sampler2D uTex;
 uniform float uInflame;
 uniform float uTime;
 uniform float uPulse;
+uniform float uLookMode;
 varying vec3 vRestPos;
 varying vec3 vWPos;
 varying vec3 vWNorm;
@@ -229,28 +260,39 @@ varying vec2 vLigUv;
 ${BUMP_HELPER}`)
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
 {
-  vec3 bt = texture2D(uTex, vLigUv * vec2(2.0, 2.0)).rgb;
   vec3 Vw = normalize(cameraPosition - vWPos);
-  float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 1.9);
-  vec3 cCalm = mix(vec3(0.08, 0.42, 0.58), vec3(0.24, 0.72, 0.86), fres * 0.7 + bt.b * 0.3);
-  vec3 cWarn = mix(vec3(0.78, 0.32, 0.04), vec3(0.96, 0.56, 0.12), fres * 0.65);
-  vec3 cHot  = mix(vec3(0.76, 0.06, 0.05), vec3(0.98, 0.24, 0.08), fres * 0.7);
+  float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 1.85);
+  float lightAmt = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
+  float xrayAmt = smoothstep(1.5, 2.0, uLookMode);
+  // Smooth glassy translucent synovial sac: cyan -> amber -> crimson (no noisy stipple)
+  vec3 cCalm = mix(vec3(0.08, 0.44, 0.62), vec3(0.24, 0.78, 0.94), fres);
+  vec3 cWarn = mix(vec3(0.78, 0.34, 0.04), vec3(0.96, 0.58, 0.14), fres * 0.82);
+  vec3 cHot  = mix(vec3(0.76, 0.06, 0.05), vec3(0.98, 0.24, 0.08), fres * 0.84);
   vec3 col = mix(cCalm, cWarn, smoothstep(0.05, 0.52, uInflame));
   col = mix(col, cHot, smoothstep(0.48, 0.96, uInflame));
+  // Darken contrast slightly on Atlas Light parchment
+  col = mix(col, col * vec3(0.66, 0.72, 0.78), lightAmt);
+  // Cool cyan edge emphasis in X-Ray mode (keeps inflammation highlight readable)
+  vec3 colXray = mix(vec3(0.08, 0.52, 0.76), vec3(0.32, 0.88, 1.0), fres * 0.85);
+  col = mix(col, mix(colXray, col, smoothstep(0.15, 0.75, uInflame)), xrayAmt);
   diffuseColor.rgb = col;
-  float alphaBase = mix(0.32, 0.62, uInflame);
-  diffuseColor.a = clamp(alphaBase * (0.58 + 0.92 * fres + bt.g * 0.12), 0.16, 0.82);
+  float alphaBase = mix(0.30, 0.62, uInflame) + 0.08 * lightAmt;
+  diffuseColor.a = clamp(alphaBase * (0.56 + 0.92 * fres), 0.14, 0.84);
 }`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
 {
   vec3 Vw = normalize(cameraPosition - vWPos);
   float fres = pow(1.0 - max(abs(dot(normalize(vWNorm), Vw)), 0.0), 2.1);
+  float lightAmtE = smoothstep(0.5, 1.0, uLookMode) * (1.0 - smoothstep(1.5, 2.0, uLookMode));
+  float xrayAmtE = smoothstep(1.5, 2.0, uLookMode);
   float throb = 0.72 + 0.28 * sin(uTime * 6.0);
-  totalEmissiveRadiance += diffuseColor.rgb * (0.14 + 0.32 * fres);
-  totalEmissiveRadiance += vec3(1.0, 0.26, 0.08) * uInflame * (0.28 + 0.42 * uPulse * throb);
+  vec3 baseEm = diffuseColor.rgb * (0.14 + 0.34 * fres);
+  vec3 xrayEm = vec3(0.12, 0.84, 1.0) * (0.12 + 0.66 * pow(fres, 1.6));
+  totalEmissiveRadiance += mix(baseEm, baseEm * 0.35, lightAmtE) + xrayEm * xrayAmtE;
+  totalEmissiveRadiance += vec3(1.0, 0.26, 0.08) * uInflame * (0.28 + 0.42 * uPulse * throb) * mix(1.0, 0.62, lightAmtE);
 }`);
   };
-  mat.customProgramCacheKey = () => 'bp3d_bursa_v1';
+  mat.customProgramCacheKey = () => 'bp3d_bursa_v3';
   return mat;
 }
 
@@ -460,13 +502,16 @@ function createJointSleeve({
   }
 
   const stride = segR + 1;
+  // Guarantee outward winding regardless of whether (cB - cA) aligns with or opposes normalA
+  const flipWinding = new THREE.Vector3().subVectors(cB, cA).dot(fA.n) < 0;
   for (let il = 0; il < segL; il++) {
     for (let ir = 0; ir < segR; ir++) {
       const i0 = il * stride + ir;
       const i1 = i0 + 1;
       const i2 = i0 + stride;
       const i3 = i2 + 1;
-      idx.push(i0, i2, i1, i1, i2, i3);
+      if (flipWinding) idx.push(i0, i2, i1, i1, i2, i3);
+      else idx.push(i0, i1, i2, i1, i3, i2);
     }
   }
 
@@ -551,12 +596,11 @@ function createSubacromialBursaGeo() {
 
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    // Gentle organic kidney-pillow shaping + slight concave drape over humeral head
+    // Smooth glassy kidney-pillow shaping + gentle concave drape over humeral head
     const domeDrop = -(x * x * 0.14 + z * z * 0.12);
-    const ripple = 0.04 * Math.sin(x * 3.8 + z * 2.4) * Math.cos(z * 3.1);
     v.set(
       x * 1.62,
-      y * 0.30 + domeDrop * 0.45 + ripple,
+      y * 0.30 + domeDrop * 0.45,
       z * 1.44
     );
     v.applyEuler(rot).add(center);
@@ -576,9 +620,19 @@ function createSubacromialBursaGeo() {
 }
 
 // -----------------------------------------------------------------------------
-// Volumetric 3D pinch-zone indicators (cc, is, sa)
+// Volumetric 3D pinch-zone indicators (cc, is, sa, pm, ss, cu, ct)
 // -----------------------------------------------------------------------------
-function createPinchIndicator(name, glowSprite, baseRadius = 1.05) {
+const PINCH_CONFIG = [
+  { key: 'cc', uniform: 'uPinchCC', radius: 1.15, phase: 0.0, fallback: { x: -6.4,  y: -3.8,  z: 5.8, w: 0 } },
+  { key: 'is', uniform: 'uPinchIS', radius: 1.02, phase: 2.7, fallback: { x: -4.5,  y:  0.6,  z: 2.3, w: 0 } },
+  { key: 'sa', uniform: 'uPinchSA', radius: 1.20, phase: 1.4, fallback: { x: -16.0, y: -2.5,  z: 0.8, w: 0 } },
+  { key: 'pm', uniform: 'uPinchPM', radius: 1.10, phase: 0.9, fallback: { x: -12.2, y: -5.0,  z: 3.6, w: 0 } },
+  { key: 'ss', uniform: 'uPinchSS', radius: 0.78, phase: 3.6, fallback: { x: -12.0, y: -2.7,  z: 1.6, w: 0 } },
+  { key: 'cu', uniform: 'uPinchCU', radius: 0.92, phase: 2.1, fallback: { x: -17.2, y: -31.0, z: 1.5, w: 0 } },
+  { key: 'ct', uniform: 'uPinchCT', radius: 0.85, phase: 4.3, fallback: { x: -19.5, y: -55.0, z: 5.0, w: 0 } }
+];
+
+function createPinchIndicator(name, glowSprite, baseRadius = 1.05, phase = 0) {
   const g = new THREE.Group();
   g.name = `pinch_${name}`;
   g.visible = false;
@@ -601,8 +655,10 @@ function createPinchIndicator(name, glowSprite, baseRadius = 1.05) {
     side: THREE.DoubleSide
   });
 
-  const ringGeoA = new THREE.TorusGeometry(baseRadius, 0.042, 12, 48);
-  const ringGeoB = new THREE.TorusGeometry(baseRadius * 0.72, 0.032, 12, 40);
+  const tubeA = Math.max(0.028, baseRadius * 0.038);
+  const tubeB = Math.max(0.022, baseRadius * 0.029);
+  const ringGeoA = new THREE.TorusGeometry(baseRadius, tubeA, 12, 48);
+  const ringGeoB = new THREE.TorusGeometry(baseRadius * 0.72, tubeB, 12, 40);
 
   const ringA = new THREE.Mesh(ringGeoA, ringMatA);
   const ringB = new THREE.Mesh(ringGeoB, ringMatB);
@@ -620,25 +676,29 @@ function createPinchIndicator(name, glowSprite, baseRadius = 1.05) {
   core.scale.setScalar(baseRadius * 2.15);
 
   g.add(ringA, ringB, core);
-  g.userData = { ringA, ringB, core, ringMatA, ringMatB, spriteMat, baseRadius };
+  g.userData = { ringA, ringB, core, ringMatA, ringMatB, spriteMat, baseRadius, phase };
   return g;
 }
 
 const _cAmber = new THREE.Color(0xff9f24);
 const _cCrimson = new THREE.Color(0xff1d18);
 const _cHot = new THREE.Color(0xffdd78);
+const _cAmberDark = new THREE.Color(0xc85c08);
+const _cCrimsonDark = new THREE.Color(0xb80e16);
+const _cHotDark = new THREE.Color(0xe67a1e);
 const _tmpCol = new THREE.Color();
 
-function readPinchArg(arg, fallbackVec4) {
+function readPinchArg(arg, fallbackVec4, defaultObj) {
+  const fb = fallbackVec4 || defaultObj || { x: 0, y: 0, z: 0, w: 0 };
   if (!arg) {
-    return { x: fallbackVec4.x, y: fallbackVec4.y, z: fallbackVec4.z, sev: fallbackVec4.w };
+    return { x: fb.x ?? 0, y: fb.y ?? 0, z: fb.z ?? 0, sev: fb.w ?? 0 };
   }
   if (typeof arg.w === 'number') {
     return { x: arg.x, y: arg.y, z: arg.z, sev: arg.w };
   }
-  const p = arg.pos || arg.center || fallbackVec4;
-  const sev = arg.sev ?? arg.severity ?? fallbackVec4.w ?? 0;
-  return { x: p.x, y: p.y, z: p.z, sev };
+  const p = arg.pos || arg.center || fb;
+  const sev = arg.sev ?? arg.severity ?? fb.w ?? 0;
+  return { x: p.x ?? 0, y: p.y ?? 0, z: p.z ?? 0, sev };
 }
 
 // -----------------------------------------------------------------------------
@@ -667,14 +727,22 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     transparent: false,
     depthWrite: true,
     tint: 0xf6f1e4,
-    uvScale: [1.3, 1.0]
+    uvScale: [1.3, 1.0],
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5
   });
   const ligMatThin = createLigamentMaterial(sharedUniforms, tex, {
     opacity: 0.94,
     transparent: false,
     depthWrite: true,
     tint: 0xefeadd,
-    uvScale: [1.1, 1.0]
+    uvScale: [1.1, 1.0],
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5
   });
   const labrumMat = createLigamentMaterial(sharedUniforms, tex, {
     opacity: 0.92,
@@ -738,10 +806,10 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
   track(createJointSleeve({
     centerA: [-13.86, -1.32, 0.90],
     normalA: [-0.86, -0.36, 0.04],
-    rxA: 0.58, ryA: 1.08,
+    rxA: 0.72, ryA: 1.22,
     centerB: [-14.72, -1.66, 0.94],
     normalB: [-0.86, -0.36, 0.04],
-    rxB: 0.54, ryB: 1.02,
+    rxB: 0.68, ryB: 1.16,
     boneA: 1, boneB: 2,
     bulge: 0.12,
     segR: 28, segL: 10
@@ -754,19 +822,19 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     b0: [-14.82, -1.26, 1.40],
     b1: [-14.82, -1.30, 0.40],
     boneA: 1, boneB: 2,
-    arch: [0.0, 0.12, 0.0],
+    arch: [0.0, 0.24, 0.0],
     thick: 0.11,
     waist: 0.06,
     segL: 10, segC: 10
   }), ligMatSolid, 'Superior acromioclavicular ligament');
 
-  // 4. Costoclavicular ligament (anterior + posterior laminae: rib1/cartilage 0 <-> medial clavicle 1)
+  // 4. Costoclavicular ligament (anterior + posterior laminae: rib1 bone 9 <-> medial clavicle 1)
   track(createFibrousBand({
     a0: [-2.65, -4.98, 7.90],
     a1: [-4.12, -4.32, 6.82],
     b0: [-2.52, -4.52, 8.00],
     b1: [-4.02, -3.76, 7.24],
-    boneA: 0, boneB: 1,
+    boneA: 9, boneB: 1,
     arch: [0.0, 0.0, 0.14],
     thick: 0.16,
     waist: 0.10,
@@ -778,7 +846,7 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     a1: [-4.38, -4.28, 6.45],
     b0: [-2.75, -4.48, 7.62],
     b1: [-4.32, -3.72, 6.86],
-    boneA: 0, boneB: 1,
+    boneA: 9, boneB: 1,
     arch: [0.0, 0.0, -0.10],
     thick: 0.15,
     waist: 0.08,
@@ -838,19 +906,22 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     6
   );
 
-  // 8. Volumetric 3D pinch-zone indicators (cc, is, sa)
+  // 8. Volumetric 3D pinch-zone indicators (cc, is, sa, pm, ss, cu, ct)
   const pinchGroup = new THREE.Group();
   pinchGroup.name = 'pinch_zone_indicators';
-  const pinchRings = {
-    cc: createPinchIndicator('cc', tex.glowSprite, 1.15),
-    is: createPinchIndicator('is', tex.glowSprite, 1.02),
-    sa: createPinchIndicator('sa', tex.glowSprite, 1.20)
-  };
-  pinchGroup.add(pinchRings.cc, pinchRings.is, pinchRings.sa);
+  const pinchRings = {};
+  for (const cfg of PINCH_CONFIG) {
+    const ind = createPinchIndicator(cfg.key, tex.glowSprite, cfg.radius, cfg.phase);
+    pinchRings[cfg.key] = ind;
+    pinchGroup.add(ind);
+  }
   group.add(pinchGroup);
 
-  function updatePinch(key, data, time, pulse, show) {
+  let lastLightBlend = false;
+
+  function updatePinch(key, data, time, pulse, show, isLight) {
     const g = pinchRings[key];
+    if (!g) return;
     const sev = Math.max(0, Math.min(1, data.sev || 0));
     if (!show || sev < 0.12) {
       g.visible = false;
@@ -859,51 +930,75 @@ export function buildLigamentsAndBursa(model, raw, sharedUniforms, tex) {
     g.visible = true;
     g.position.set(data.x, data.y, data.z);
 
-    const { ringA, ringB, core, ringMatA, ringMatB, spriteMat, baseRadius } = g.userData;
+    const { ringA, ringB, core, ringMatA, ringMatB, spriteMat, baseRadius, phase } = g.userData;
     const tNorm = Math.max(0, Math.min(1, (sev - 0.12) / 0.88));
-    const wave = 0.5 + 0.5 * Math.sin(time * (4.2 + sev * 4.5) + (key === 'sa' ? 1.4 : key === 'is' ? 2.7 : 0));
+    const wave = 0.5 + 0.5 * Math.sin(time * (4.2 + sev * 4.5) + phase);
     const breathe = 0.90 + 0.24 * wave * pulse + tNorm * 0.18;
 
     g.scale.setScalar(breathe);
-    ringA.rotation.x = Math.sin(time * 0.9 + (key === 'cc' ? 0 : 1.3)) * 0.35 + 0.45;
-    ringA.rotation.y = time * (0.55 + sev * 0.45);
-    ringB.rotation.z = -time * (0.72 + sev * 0.55);
+    ringA.rotation.x = Math.sin(time * 0.9 + phase * 0.55) * 0.35 + 0.45;
+    ringA.rotation.y = time * (0.55 + sev * 0.45) + phase * 0.3;
+    ringB.rotation.z = -time * (0.72 + sev * 0.55) - phase * 0.4;
 
-    _tmpCol.copy(_cAmber).lerp(_cCrimson, Math.pow(tNorm, 0.85));
-    ringMatA.color.copy(_tmpCol);
-    ringMatB.color.copy(_tmpCol).lerp(_cHot, 0.35);
-    spriteMat.color.copy(_tmpCol);
+    if (isLight) {
+      _tmpCol.copy(_cAmberDark).lerp(_cCrimsonDark, Math.pow(tNorm, 0.85));
+      ringMatA.color.copy(_tmpCol);
+      ringMatB.color.copy(_tmpCol).lerp(_cHotDark, 0.35);
+      spriteMat.color.copy(_tmpCol);
+    } else {
+      _tmpCol.copy(_cAmber).lerp(_cCrimson, Math.pow(tNorm, 0.85));
+      ringMatA.color.copy(_tmpCol);
+      ringMatB.color.copy(_tmpCol).lerp(_cHot, 0.35);
+      spriteMat.color.copy(_tmpCol);
+    }
 
     const alphaBoost = 0.30 + 0.56 * tNorm + 0.18 * wave * pulse;
-    ringMatA.opacity = Math.min(0.95, alphaBoost * 0.92);
-    ringMatB.opacity = Math.min(0.82, alphaBoost * 0.65);
-    spriteMat.opacity = Math.min(0.72, (0.20 + 0.42 * tNorm) * (0.75 + 0.25 * wave * pulse));
+    const lightFade = isLight ? 0.82 : 1.0;
+    ringMatA.opacity = Math.min(0.95, alphaBoost * 0.92 * lightFade);
+    ringMatB.opacity = Math.min(0.82, alphaBoost * 0.65 * lightFade);
+    spriteMat.opacity = Math.min(0.72, (0.20 + 0.42 * tNorm) * (0.75 + 0.25 * wave * pulse) * (isLight ? 0.52 : 1.0));
     core.scale.setScalar(baseRadius * (1.85 + 0.65 * tNorm));
   }
 
   function update(state = {}) {
-    const time = state.time ?? sharedUniforms.uTime.value ?? 0;
-    const pulse = state.pulse ?? sharedUniforms.uPulse.value ?? 0.7;
+    const time = state.time ?? sharedUniforms.uTime?.value ?? 0;
+    const pulse = state.pulse ?? sharedUniforms.uPulse?.value ?? 0.7;
     const showPinchZones = state.showPinchZones !== false;
+    const lookMode = state.lookMode ?? sharedUniforms.uLookMode?.value ?? 0;
+    const isLight = Math.abs(lookMode - 1) < 0.4;
 
-    const cc = readPinchArg(state.cc, sharedUniforms.uPinchCC.value);
-    const is = readPinchArg(state.is, sharedUniforms.uPinchIS.value);
-    const sa = readPinchArg(state.sa, sharedUniforms.uPinchSA.value);
+    if (isLight !== lastLightBlend) {
+      lastLightBlend = isLight;
+      const blendMode = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+      for (const cfg of PINCH_CONFIG) {
+        const ud = pinchRings[cfg.key].userData;
+        ud.ringMatA.blending = blendMode;
+        ud.ringMatB.blending = blendMode;
+        ud.spriteMat.blending = blendMode;
+        ud.ringMatA.needsUpdate = true;
+        ud.ringMatB.needsUpdate = true;
+        ud.spriteMat.needsUpdate = true;
+      }
+    }
+
+    let saSevFallback = 0;
+    for (const cfg of PINCH_CONFIG) {
+      const fb = sharedUniforms[cfg.uniform]?.value || cfg.fallback;
+      const resolved = readPinchArg(state[cfg.key], fb, cfg.fallback);
+      if (cfg.key === 'sa') saSevFallback = resolved.sev;
+      updatePinch(cfg.key, resolved, time, pulse, showPinchZones, isLight);
+    }
 
     // Subacromial bursa inflammation follows saSev
-    const saInflame = Math.max(0, Math.min(1, state.saSev ?? sa.sev ?? 0));
+    const saInflame = Math.max(0, Math.min(1, state.saSev ?? saSevFallback ?? 0));
     bursaMat.userData.u.uInflame.value = saInflame;
-
-    updatePinch('cc', cc, time, pulse, showPinchZones);
-    updatePinch('is', is, time, pulse, showPinchZones);
-    updatePinch('sa', sa, time, pulse, showPinchZones);
   }
 
   group.userData.dispose = () => {
     for (const g of geos) g.dispose();
     for (const m of mats) m.dispose();
-    for (const k of ['cc', 'is', 'sa']) {
-      const ud = pinchRings[k].userData;
+    for (const cfg of PINCH_CONFIG) {
+      const ud = pinchRings[cfg.key].userData;
       ud.ringA.geometry.dispose();
       ud.ringB.geometry.dispose();
       ud.ringMatA.dispose();

@@ -111,6 +111,9 @@ function createCanvasTex(size, painter, srgb = false) {
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -397,12 +400,11 @@ export function createAnatomyTextures() {
         const mac = lMacro[i];
         const fin = lFine[i];
 
-        // Parallel collagen fiber bundles + characteristic wavy micro-crimp
+        // Parallel collagen fiber bundles + characteristic wavy micro-crimp (Nyquist-safe)
         const crimp = fastSin01((v + mac * 0.035 + u * 0.12) * 26) * 0.014;
-        const b1 = fastSin01((u + crimp + (mac - 0.5) * 0.035) * 18);
-        const b2 = fastSin01((u - crimp * 0.6 + fin * 0.015) * 54 + 0.14);
-        const b3 = fastSin01((u + crimp * 0.3) * 108);
-        const ridge = 0.50 + 0.29 * b1 + 0.14 * b2 + 0.07 * b3;
+        const b1 = fastSin01((u + crimp + (mac - 0.5) * 0.035) * 14);
+        const b2 = fastSin01((u - crimp * 0.6 + fin * 0.015) * 36 + 0.14);
+        const ridge = 0.50 + 0.34 * b1 + 0.16 * b2;
 
         // Subtle pearlescent crimp band optical reflection (alternating dark/bright collagen wave)
         const crimpBand = 0.5 + 0.5 * fastSin01((v + (mac - 0.5) * 0.06) * 26 + b1 * 0.08);

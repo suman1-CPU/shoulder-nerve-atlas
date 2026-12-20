@@ -1,4 +1,10 @@
-// viewer.js: Three.js BodyParts3D ultra-realistic shoulder & nerve renderer.
+// viewer.js: Ultra-realistic Three.js BodyParts3D v3 renderer integrating:
+// - 10-bone biomechanical rig + T1-locked Rib 1 breathing + scapula ellipsoid glide
+// - Dynamic Bishop-frame DQS nerve tubes (real elliptical pinch flattening + edema + Nodes of Ranvier!)
+// - Physiological glowing tubular comet flow ribbons (cardiac jet, venous stasis, ectopic pain sparks!)
+// - 2-pass Front-Surface Depth Prepass for single-wall manifold Skin + refined dermatome Fresnel glow
+// - Whiteout triplanar normal maps + healthy mahogany vs spasm overload muscle colors + Poisson bulge
+// - Translucent X-Ray cortical bone glass & smoky muscles + camera-Z sorted transparent peeling!
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/RoomEnvironment.js';
@@ -20,11 +26,26 @@ import {
 } from './shaders.js';
 import { buildLigamentsAndBursa } from './ligaments.js';
 import { ShoulderRig } from './rig.js';
-import { PRESETS, VIEWS, LABELS, getClinicalNote } from './data.js';
+import { DynamicNerveSystem, isDynamicNervePart } from './nerves.js';
+import { FlowRibbons } from './flows.js';
+import { PRESETS, VIEWS, LABELS, SYMPTOM_ZONES, TRIGGER_REFERRALS, getClinicalNote } from './data.js';
 
 const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+function makeBackdropTex(stops) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 512;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(240, 200, 12, 256, 256, 360);
+  for (const [o, c] of stops) g.addColorStop(o, c);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 512);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 
 export class ShoulderViewer {
   constructor(canvas, stageEl, labelsEl, callbacks = {}) {
@@ -35,7 +56,7 @@ export class ShoulderViewer {
 
     this.layers = {
       skin: 0.10,
-      peel: 0.0,         // 0 = full muscles, 0.5 = outer peeled (deep cuff/scalenes shown), 1.0 = no muscles
+      peel: 0.0,
       bones: true,
       leftRef: true,
       musclesSup: true,
@@ -50,25 +71,35 @@ export class ShoulderViewer {
       pinchZones: true
     };
     this.rhythmOn = true;
+    this.playMotion = true;
+    this.breathMode = 'belly';
+    this.lookMode = 0;
+    this.tosMode = 'neuro';
+    this.activeSymptom = null;
+    this.turntable = false;
     this.demoOn = false;
     this.demoIdx = 0;
     this.demoLast = 0;
+    this.currentViewKey = 'back';
 
     this.currentPose = { ...PRESETS.off.pose };
+    this.animKey = null;
+    this.animBasePose = null;
+    this.animT0 = 0;
     this.targetPose = null;
     this.fromPose = null;
     this.poseT0 = 0;
-    this.poseDur = 1100;
+    this.poseDur = 1000;
 
     this.selected = null;
     this.isolated = false;
-    this.hovered = null;
     this.activePreset = 'off';
     this.metrics = null;
     this.parts = [];
     this.labelItems = [];
     this.camAnim = null;
     this.dirtyPose = true;
+    this.lastMetricsUi = 0;
 
     this._initRenderer();
     this._initScene();
@@ -85,22 +116,15 @@ export class ShoulderViewer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.88;
-    this.renderer.setClearColor(0x030203, 1);
 
     this.scene = new THREE.Scene();
-    // Subtle dark obsidian-burgundy radial studio backdrop (museum anatomy photography feel)
-    const skyCv = document.createElement('canvas');
-    skyCv.width = skyCv.height = 512;
-    const sx = skyCv.getContext('2d');
-    const sg = sx.createRadialGradient(240, 200, 12, 256, 256, 360);
-    sg.addColorStop(0, '#2a1d22');
-    sg.addColorStop(0.52, '#140e12');
-    sg.addColorStop(1, '#080608');
-    sx.fillStyle = sg;
-    sx.fillRect(0, 0, 512, 512);
-    const skyTex = new THREE.CanvasTexture(skyCv);
-    skyTex.colorSpace = THREE.SRGBColorSpace;
-    this.scene.background = skyTex;
+    this.backdrops = [
+      makeBackdropTex([[0, '#2c1f25'], [0.52, '#130d11'], [1, '#070507']]),
+      makeBackdropTex([[0, '#fcf8f2'], [0.65, '#efe6da'], [1, '#dfd2c0']]),
+      makeBackdropTex([[0, '#091f2e'], [0.52, '#040e16'], [1, '#020509']])
+    ];
+    this.scene.background = this.backdrops[0];
+
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.5, 450);
     this.scene.add(this.camera);
 
@@ -108,21 +132,28 @@ export class ShoulderViewer {
     Object.assign(this.controls, {
       enableDamping: true,
       dampingFactor: 0.08,
-      minDistance: 12,
-      maxDistance: 190,
+      minDistance: 10,
+      maxDistance: 210,
       rotateSpeed: 0.85,
-      zoomSpeed: 0.95
+      zoomSpeed: 0.95,
+      autoRotate: false,
+      autoRotateSpeed: 0.85
     });
-    // Cancel camera tween if user drags
-    this.controls.addEventListener('start', () => { this.camAnim = null; });
+    this.controls.addEventListener('start', () => {
+      this.camAnim = null;
+      if (this.turntable) {
+        this.turntable = false;
+        this.controls.autoRotate = false;
+        if (this.cb.onTurntableChange) this.cb.onTurntableChange(false);
+      }
+    });
 
-    // Subtle selective bloom: only fiery nerve pinch halos & signal sparks bloom softly
     try {
       const w = Math.max(1, this.stageEl.clientWidth);
       const h = Math.max(1, this.stageEl.clientHeight);
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.14, 0.38, 0.96);
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.14, 0.36, 0.94);
       this.composer.addPass(this.bloom);
       this.composer.addPass(new OutputPass());
     } catch {
@@ -131,20 +162,19 @@ export class ShoulderViewer {
   }
 
   _initScene() {
-    // Photographic 3-point + studio HDRI lighting
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
-    const envFallback = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = envFallback;
-    if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.36;
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.38;
 
-    // Upgrade to real CC0 Poly Haven HDRI softbox reflections if available
     new RGBELoader().load(
       './assets/studio.hdr',
       hdr => {
         const envTex = pmrem.fromEquirectangular(hdr).texture;
         this.scene.environment = envTex;
-        if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.42;
+        if ('environmentIntensity' in this.scene) {
+          this.scene.environmentIntensity = this.lookMode === 1 ? 0.56 : this.lookMode === 2 ? 0.24 : 0.44;
+        }
         hdr.dispose();
         pmrem.dispose();
       },
@@ -152,62 +182,57 @@ export class ShoulderViewer {
       () => { pmrem.dispose(); }
     );
 
-    // Rich dark studio hemisphere + warm sculpted key + cool fill + strong rim light
-    this.scene.add(new THREE.HemisphereLight(0xffe8d6, 0x160f14, 0.32));
+    this.hemiLight = new THREE.HemisphereLight(0xffe8d6, 0x160f14, 0.34);
+    this.scene.add(this.hemiLight);
 
-    const key = new THREE.DirectionalLight(0xfff1e0, 1.45);
-    key.position.set(-28, 38, 46);
-    this.camera.add(key);
+    this.keyLight = new THREE.DirectionalLight(0xfff1e0, 1.48);
+    this.keyLight.position.set(-28, 38, 46);
+    this.camera.add(this.keyLight);
 
-    const fill = new THREE.DirectionalLight(0x7aa0dc, 0.38);
-    fill.position.set(42, 12, 22);
-    this.camera.add(fill);
+    this.fillLight = new THREE.DirectionalLight(0x7aa0dc, 0.40);
+    this.fillLight.position.set(42, 12, 22);
+    this.camera.add(this.fillLight);
 
-    const rim = new THREE.DirectionalLight(0xffc9b0, 1.15);
-    rim.position.set(16, 22, -48);
-    this.scene.add(rim);
+    this.rimLight = new THREE.DirectionalLight(0xffc9b0, 1.22);
+    this.rimLight.position.set(16, 22, -48);
+    this.scene.add(this.rimLight);
 
-    // Soft radial anatomical studio backdrop disc far below feet/arm
     const bgCv = document.createElement('canvas');
     bgCv.width = bgCv.height = 512;
     const bx = bgCv.getContext('2d');
     const rg = bx.createRadialGradient(256, 256, 10, 256, 256, 256);
-    rg.addColorStop(0, 'rgba(62, 42, 49, 0.55)');
-    rg.addColorStop(0.55, 'rgba(26, 18, 22, 0.25)');
+    rg.addColorStop(0, 'rgba(66, 44, 52, 0.50)');
+    rg.addColorStop(0.55, 'rgba(26, 18, 22, 0.20)');
     rg.addColorStop(1, 'rgba(13, 9, 11, 0.0)');
     bx.fillStyle = rg;
     bx.fillRect(0, 0, 512, 512);
-    const bgTex = new THREE.CanvasTexture(bgCv);
-    const disc = new THREE.Mesh(
-      new THREE.PlaneGeometry(110, 110),
-      new THREE.MeshBasicMaterial({ map: bgTex, transparent: true, depthWrite: false })
+    this.pedestal = new THREE.Mesh(
+      new THREE.PlaneGeometry(118, 118),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(bgCv), transparent: true, depthWrite: false })
     );
-    disc.rotation.x = -Math.PI / 2;
-    disc.position.set(-8, -73, 2);
-    this.scene.add(disc);
+    this.pedestal.rotation.x = -Math.PI / 2;
+    this.pedestal.position.set(-8, -73, 2);
+    this.scene.add(this.pedestal);
 
-    // Subtle concentric studio compass ring under the model
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(24, 24.25, 96),
-      new THREE.MeshBasicMaterial({ color: 0x8f747d, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false })
-    );
+    this.ringMat = new THREE.MeshBasicMaterial({ color: 0x8f747d, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(24, 24.3, 96), this.ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(-8, -72.9, 2);
     this.scene.add(ring);
   }
 
   async load(onProgress = () => {}) {
-    onProgress(0.12, 'Loading anatomy manifest...');
+    onProgress(0.10, 'Loading anatomy manifest...');
     const mRes = await fetch('./data/out/model.json');
     if (!mRes.ok) throw new Error('Could not load model.json');
     const model = await mRes.json();
 
-    onProgress(0.32, 'Downloading 3D BodyParts3D geometry (8.8 MB)...');
+    onProgress(0.28, 'Downloading BodyParts3D geometry (8.7 MB)...');
     const bRes = await fetch('./data/out/model.bin');
     if (!bRes.ok) throw new Error('Could not load model.bin');
     const raw = await bRes.arrayBuffer();
 
-    onProgress(0.62, 'Building biomechanical rig & PBR textures...');
+    onProgress(0.58, 'Building 10-bone physics rig & 7 tunnels...');
     this.model = model;
     this.raw = raw;
     this.rig = new ShoulderRig(model, raw);
@@ -218,16 +243,21 @@ export class ShoulderViewer {
       this.sharedU.uM1Pos.value.fromArray(model.brain.M1);
       this.sharedU.uThlPos.value.fromArray(model.brain.THL);
     }
+    this.sharedU.uLookMode.value = this.lookMode;
+    this.sharedU.uTosMode.value = this.tosMode === 'venous' ? 1 : this.tosMode === 'arterial' ? 2 : 0;
 
-    onProgress(0.76, 'Preparing 391 anatomical structures...');
+    onProgress(0.75, 'Building dynamic DQS nerves & whiteout PBR...');
     await new Promise(r => requestAnimationFrame(r));
+    this.nerveSys = new DynamicNerveSystem();
     this._buildMeshes(model, raw);
 
-    onProgress(0.88, 'Adding ligaments, bursa & nerve pathways...');
+    onProgress(0.88, 'Adding ligaments, bursa & comet flow ribbons...');
     this.lig = buildLigamentsAndBursa(model, raw, this.sharedU, this.tex);
     this.scene.add(this.lig.group);
 
-    this._buildSignals(model);
+    this.flows = new FlowRibbons(model.paths || {});
+    this.scene.add(this.flows.signalGroup, this.flows.bloodGroup);
+
     this._buildLabels();
     this._bindPointer();
 
@@ -235,7 +265,7 @@ export class ShoulderViewer {
     ro.observe(this.stageEl);
     this.resize();
     this.setView('back', true);
-    this.applyPoseNow(this.currentPose);
+    this.applyPoseNow(this.currentPose, 0);
     this._applyLayerState();
 
     onProgress(1.0, 'Ready');
@@ -251,20 +281,32 @@ export class ShoulderViewer {
     this.root = new THREE.Group();
     this.scene.add(this.root);
 
-    // Shared materials where per-part uniforms aren't required
     const matBone = createBoneMaterial(this.sharedU, this.tex, { faded: false });
+    const matBoneCart = createBoneMaterial(this.sharedU, this.tex, { faded: false });
+    matBoneCart.userData.u.uIsCartilage.value = 1.0;
     const matBoneL = createBoneMaterial(this.sharedU, this.tex, { faded: true });
     const matArt = createVesselMaterial(this.sharedU, this.tex, { isVein: false });
     const matVein = createVesselMaterial(this.sharedU, this.tex, { isVein: true });
-    const matNerve = createNerveMaterial(this.sharedU, this.tex, { isCord: false });
-    const matCord = createNerveMaterial(this.sharedU, this.tex, { isCord: true });
+    const matNerveDyn = createNerveMaterial(this.sharedU, this.tex, { isCord: false, hasUv: true });
+    const matCordDyn = createNerveMaterial(this.sharedU, this.tex, { isCord: true, hasUv: true });
+    const matCordLbs = createNerveMaterial(this.sharedU, this.tex, { isCord: true, hasUv: false });
     const matBrain = createBrainMaterial(this.sharedU, this.tex);
     const matSkin = createSkinMaterial(this.sharedU);
+    matSkin.depthFunc = THREE.LessEqualDepth;
+    matSkin.polygonOffset = true;
+    matSkin.polygonOffsetFactor = -0.5;
+    matSkin.polygonOffsetUnits = -0.5;
 
-    // Notice: per-part highlight uses dedicated materials only for muscles & selectable cloning on demand
-    this.baseMats = { matBone, matBoneL, matArt, matVein, matNerve, matCord, matBrain, matSkin };
+    // Depth prepass skin material (writes only front-most skin Z -> zero double-overlap origami!)
+    const matSkinDepth = createSkinMaterial(this.sharedU);
+    matSkinDepth.colorWrite = false;
+    matSkinDepth.depthWrite = true;
+    matSkinDepth.transparent = false;
+
+    this.baseMats = { matBone, matBoneCart, matBoneL, matArt, matVein, matNerveDyn, matCordDyn, matCordLbs, matBrain, matSkin, matSkinDepth };
     this.pickables = [];
     this.partByName = new Map();
+    this.skinDepthMesh = null;
 
     for (const p of model.parts) {
       const [vo, nv] = p.v;
@@ -280,16 +322,32 @@ export class ShoulderViewer {
         cx += x; cy += y; cz += z;
       }
       const center = new THREE.Vector3(cx / nv, cy / nv, cz / nv);
+      const siCopy = new Uint8Array(new Uint8Array(raw, p.s, nv * 4));
+      const swCopy = new Uint8Array(new Uint8Array(raw, p.w, nv * 4));
 
-      const siRaw = new Uint8Array(raw, p.s, nv * 4);
-      const swRaw = new Uint8Array(raw, p.w, nv * 4);
-      const siCopy = new Uint8Array(siRaw);
-      const swCopy = new Uint8Array(swRaw);
-      this.rig.assignNeckWeights(p, pos, siCopy, swCopy);
+      // Dynamic Bishop-frame world-space tubes for ALL 39+ nerves & dorsal/ventral roots!
+      if (isDynamicNervePart(p)) {
+        const mat = p.c === 'cord' ? matCordDyn : matNerveDyn;
+        const { mesh, center: nCen, entry } = this.nerveSys.addNervePart(p, pos, siCopy, swCopy, mat);
+        mesh.renderOrder = 3;
+        const rec = {
+          meta: p, mesh, baseMat: mat, customMat: null,
+          cat: p.c, L: p.L, mKey: '', isCart: false, isDynamicNerve: true, nerveEntry: entry,
+          center: nCen, domBone: 0
+        };
+        mesh.userData.part = rec;
+        this.root.add(mesh);
+        this.parts.push(rec);
+        this.partByName.set(p.n.toLowerCase(), rec);
+        this.pickables.push(mesh);
+        continue;
+      }
 
+      this.rig.assignExtraWeights(p, pos, siCopy, swCopy);
+      const idxArr = isz === 2 ? new Uint16Array(raw, io, ni) : new Uint32Array(raw, io, ni);
       const siF = new Float32Array(nv * 4);
       const swF = new Float32Array(nv * 4);
-      const gSum = new Float32Array(9);
+      const gSum = new Float32Array(10);
       for (let i = 0; i < nv; i++) {
         let sum = 0;
         for (let k = 0; k < 4; k++) {
@@ -298,17 +356,14 @@ export class ShoulderViewer {
           siF[i * 4 + k] = g;
           swF[i * 4 + k] = w;
           sum += w;
-          gSum[g] += w;
+          if (g < 10) gSum[g] += w;
         }
         const inv = sum > 0 ? 1 / sum : 1;
         for (let k = 0; k < 4; k++) swF[i * 4 + k] *= inv;
       }
       let domBone = 0, bestG = -1;
-      for (let g = 0; g < 9; g++) {
-        if (gSum[g] > bestG) { bestG = gSum[g]; domBone = g; }
-      }
+      for (let g = 0; g < 10; g++) { if (gSum[g] > bestG) { bestG = gSum[g]; domBone = g; } }
 
-      const idxArr = isz === 2 ? new Uint16Array(raw, io, ni) : new Uint32Array(raw, io, ni);
       const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geom.setAttribute('aSkinIdx', new THREE.BufferAttribute(siF, 4));
@@ -317,7 +372,6 @@ export class ShoulderViewer {
       geom.computeVertexNormals();
       geom.computeBoundingSphere();
 
-      // Compute span along fiber axis (for tendon end blending & mid-belly bulge)
       let span = 2.0;
       const ax = p.ax ? new THREE.Vector3().fromArray(p.ax).normalize() : new THREE.Vector3(0, 1, 0);
       if (p.c === 'muscle') {
@@ -329,132 +383,49 @@ export class ShoulderViewer {
         span = dMax;
       }
 
-      let mat;
-      let isCart = false;
+      let mat, isCart = false;
+      const nl = p.n.toLowerCase();
       if (p.c === 'muscle') {
-        mat = createMuscleMaterial(this.sharedU, this.tex, {
-          fiberAxis: p.ax, center, span, superficial: p.L === 1
-        });
+        mat = createMuscleMaterial(this.sharedU, this.tex, { fiberAxis: p.ax, center, span, superficial: p.L === 1 });
       } else if (p.c === 'bone') {
-        isCart = /costal cartilage|intervertebral dis/.test(p.n.toLowerCase());
-        mat = isCart ? createBoneMaterial(this.sharedU, this.tex, { faded: false }) : matBone;
-        if (isCart) mat.userData.u.uIsCartilage.value = 1.0;
-      } else if (p.c === 'boneL') {
-        mat = matBoneL;
-      } else if (p.c === 'vessel') {
-        mat = p.vt === 'v' ? matVein : matArt;
-      } else if (p.c === 'nerve') {
-        mat = matNerve;
-      } else if (p.c === 'cord') {
-        mat = matCord;
-      } else if (p.c === 'brain') {
-        mat = matBrain;
-      } else {
-        mat = matSkin;
+        isCart = /costal cartilage|intervertebral dis/.test(nl);
+        mat = isCart ? matBoneCart : matBone;
+      } else if (p.c === 'boneL') mat = matBoneL;
+      else if (p.c === 'vessel') mat = p.vt === 'v' ? matVein : matArt;
+      else if (p.c === 'cord') mat = matCordLbs;
+      else if (p.c === 'brain') mat = matBrain;
+      else mat = matSkin;
+
+      // Map extra clinical muscle keys (subclavius, deepNeckFlex) so every key muscle reacts!
+      let mKey = p.k || '';
+      if (p.c === 'muscle' && !mKey) {
+        if (nl.includes('subclavius')) mKey = 'subclavius';
+        else if (nl.includes('longus capitis') || nl.includes('longus colli')) mKey = 'deepNeckFlex';
       }
 
       const mesh = new THREE.Mesh(geom, mat);
-      mesh.frustumCulled = false; // GPU skinning moves vertices beyond rest bounding box
+      mesh.frustumCulled = false;
       const rec = {
         meta: p, mesh, baseMat: mat, customMat: null,
-        cat: p.c, L: p.L, mKey: p.k || '', isCart,
+        cat: p.c, L: p.L, mKey, isCart, isDynamicNerve: false,
         center, domBone,
-        orderHint: p.c === 'skin' ? 30 : p.c === 'boneL' ? 5 : p.c === 'brain' ? 10 : 0
+        baseOrder: p.c === 'skin' ? 30 : p.c === 'bone' ? 1 : p.c === 'boneL' ? 0 : p.c === 'brain' ? 18 : p.c === 'vessel' ? 3 : p.c === 'cord' ? 3 : (p.L === 1 ? 14 : 10)
       };
-      mesh.renderOrder = rec.orderHint;
+      mesh.renderOrder = rec.baseOrder;
       mesh.userData.part = rec;
       this.root.add(mesh);
       this.parts.push(rec);
-      this.partByName.set(p.n.toLowerCase(), rec);
+      this.partByName.set(nl, rec);
       if (p.c !== 'skin' && p.c !== 'boneL') this.pickables.push(mesh);
-    }
-  }
 
-  _buildSignals(model) {
-    this.signalGroup = new THREE.Group();
-    this.bloodGroup = new THREE.Group();
-    this.scene.add(this.signalGroup, this.bloodGroup);
-
-    this.pathData = {};
-    for (const [k, rawP] of Object.entries(model.paths || {})) {
-      const n = rawP.p.length / 3;
-      const pts = [];
-      const si = [];
-      const sw = [];
-      const neckR = new Uint8Array(n);
-      for (let i = 0; i < n; i++) {
-        const y = rawP.p[i * 3 + 1];
-        pts.push([rawP.p[i * 3], y, rawP.p[i * 3 + 2]]);
-        si.push([rawP.s[i * 4], rawP.s[i * 4 + 1], rawP.s[i * 4 + 2], rawP.s[i * 4 + 3]]);
-        sw.push([rawP.w[i * 4], rawP.w[i * 4 + 1], rawP.w[i * 4 + 2], rawP.w[i * 4 + 3]]);
-        neckR[i] = y > 10.5 ? 8 : y > 6.5 ? 7 : y > 3.5 ? 6 : y > 0.8 ? 5 : 0;
-      }
-      this.pathData[k] = {
-        n, pts, si, sw, neckR,
-        cur: Array.from({ length: n }, () => new THREE.Vector3())
-      };
-    }
-
-    const mkDroplets = (parent, count, colorHex, size) => {
-      const out = [];
-      for (let i = 0; i < count; i++) {
-        const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: this.tex.glowSprite,
-          color: colorHex,
-          transparent: true,
-          opacity: 0.9,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          depthTest: false
-        }));
-        sp.scale.set(size, size, 1);
-        sp.renderOrder = 40;
-        parent.add(sp);
-        out.push(sp);
-      }
-      return out;
-    };
-
-    this.sigDrops = {
-      touch: mkDroplets(this.signalGroup, 10, 0x4fd8ff, 1.5),
-      pain:  mkDroplets(this.signalGroup, 14, 0xff4928, 2.0),
-      motor: mkDroplets(this.signalGroup, 8,  0xffe27a, 1.5)
-    };
-    this.bloodDrops = {
-      art:  mkDroplets(this.bloodGroup, 12, 0xff3b48, 1.25),
-      art2: mkDroplets(this.bloodGroup, 8,  0xff3b48, 1.15),
-      vein: mkDroplets(this.bloodGroup, 10, 0x4a93ff, 1.15)
-    };
-  }
-
-  _updatePaths() {
-    const M = this.rig.boneMats;
-    for (const pd of Object.values(this.pathData)) {
-      for (let i = 0; i < pd.n; i++) {
-        const p = pd.pts[i], si = pd.si[i], sw = pd.sw[i], rem = pd.neckR[i];
-        let x = 0, y = 0, z = 0;
-        for (let k = 0; k < 4; k++) {
-          const w = sw[k] / 255;
-          if (w <= 0) continue;
-          const g = (si[k] === 0 && rem > 0) ? rem : si[k];
-          const e = M[g].elements;
-          x += (e[0] * p[0] + e[4] * p[1] + e[8]  * p[2] + e[12]) * w;
-          y += (e[1] * p[0] + e[5] * p[1] + e[9]  * p[2] + e[13]) * w;
-          z += (e[2] * p[0] + e[6] * p[1] + e[10] * p[2] + e[14]) * w;
-        }
-        pd.cur[i].set(x, y, z);
+      // 2-pass Front-Surface Depth Prepass twin for Skin!
+      if (p.c === 'skin') {
+        this.skinDepthMesh = new THREE.Mesh(geom, matSkinDepth);
+        this.skinDepthMesh.frustumCulled = false;
+        this.skinDepthMesh.renderOrder = 29;
+        this.root.add(this.skinDepthMesh);
       }
     }
-  }
-
-  _samplePath(key, u, out) {
-    const pd = this.pathData[key];
-    if (!pd || pd.n < 2) return false;
-    const f = clamp(u, 0, 1) * (pd.n - 1);
-    const i = Math.min(pd.n - 2, Math.floor(f));
-    const t = f - i;
-    out.lerpVectors(pd.cur[i], pd.cur[i + 1], t);
-    return true;
   }
 
   _buildLabels() {
@@ -468,12 +439,7 @@ export class ShoulderViewer {
       const sp = document.createElement('span');
       el.append(b, sp);
       this.labelsEl.appendChild(el);
-      return {
-        ...cfg, part, el, sp,
-        nv: new THREE.Vector3().fromArray(cfg.normal).normalize(),
-        anchorW: new THREE.Vector3(),
-        w: 110, h: 36
-      };
+      return { ...cfg, part, el, sp, nvRest: new THREE.Vector3().fromArray(cfg.normal).normalize(), nvW: new THREE.Vector3(), anchorW: new THREE.Vector3() };
     });
   }
 
@@ -489,7 +455,6 @@ export class ShoulderViewer {
       ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(ndc, this.camera);
 
-      // Transform the ray by inverse of each part's dominant bone matrix -> accurate GPU-skinned pick!
       let bestDist = Infinity, bestRec = null;
       const localRay = new THREE.Ray();
       const sphere = new THREE.Sphere();
@@ -498,55 +463,50 @@ export class ShoulderViewer {
         const rec = mesh.userData.part;
         const mat = mesh.material;
         if (mat.userData.u && mat.userData.u.uAlpha && mat.userData.u.uAlpha.value < 0.08) continue;
-
+        if (rec.isDynamicNerve) {
+          // Dynamic tubes are ALREADY in live world space!
+          if (!mesh.geometry.boundingSphere || !raycaster.ray.intersectsSphere(mesh.geometry.boundingSphere)) continue;
+          const hits = raycaster.intersectObject(mesh, false);
+          if (hits.length && hits[0].distance < bestDist) { bestDist = hits[0].distance; bestRec = rec; }
+          continue;
+        }
         invM.copy(this.rig.boneMats[rec.domBone]).invert();
         localRay.copy(raycaster.ray).applyMatrix4(invM);
         sphere.copy(mesh.geometry.boundingSphere);
         if (!localRay.intersectsSphere(sphere)) continue;
-
         const oldRay = raycaster.ray.clone();
         raycaster.ray.copy(localRay);
         const hits = raycaster.intersectObject(mesh, false);
         raycaster.ray.copy(oldRay);
-        if (hits.length && hits[0].distance < bestDist) {
-          bestDist = hits[0].distance;
-          bestRec = rec;
-        }
+        if (hits.length && hits[0].distance < bestDist) { bestDist = hits[0].distance; bestRec = rec; }
       }
       return bestRec;
     };
 
-    this.canvas.addEventListener('pointerdown', e => {
-      downX = e.clientX; downY = e.clientY;
-    });
+    this.canvas.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; });
     this.canvas.addEventListener('pointerup', e => {
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-      const rec = hitPart(e.clientX, e.clientY);
-      this.selectPart(rec);
+      this.selectPart(hitPart(e.clientX, e.clientY));
     });
     this.canvas.addEventListener('pointermove', e => {
       if (e.buttons > 0) { if (this.cb.onHover) this.cb.onHover(null, 0, 0); return; }
       const rect = this.stageEl.getBoundingClientRect();
       const rec = hitPart(e.clientX, e.clientY);
-      this.hovered = rec;
       this.canvas.style.cursor = rec ? 'pointer' : 'grab';
       if (this.cb.onHover) this.cb.onHover(rec, e.clientX - rect.left, e.clientY - rect.top);
     });
-    this.canvas.addEventListener('pointerleave', () => {
-      this.hovered = null;
-      if (this.cb.onHover) this.cb.onHover(null, 0, 0);
-    });
+    this.canvas.addEventListener('pointerleave', () => { if (this.cb.onHover) this.cb.onHover(null, 0, 0); });
   }
 
   _ensureOwnMat(rec) {
     if (rec.customMat) return rec.customMat;
+    if (rec.cat === 'muscle') return rec.baseMat;
     let m;
     const u = rec.baseMat.userData.u;
-    if (rec.cat === 'muscle') return rec.baseMat;
     if (rec.cat === 'bone') m = createBoneMaterial(this.sharedU, this.tex, { faded: false });
     else if (rec.cat === 'vessel') m = createVesselMaterial(this.sharedU, this.tex, { isVein: rec.meta.vt === 'v' });
-    else if (rec.cat === 'nerve') m = createNerveMaterial(this.sharedU, this.tex, { isCord: false });
-    else if (rec.cat === 'cord') m = createNerveMaterial(this.sharedU, this.tex, { isCord: true });
+    else if (rec.cat === 'nerve') m = createNerveMaterial(this.sharedU, this.tex, { isCord: false, hasUv: !!rec.isDynamicNerve });
+    else if (rec.cat === 'cord') m = createNerveMaterial(this.sharedU, this.tex, { isCord: true, hasUv: !!rec.isDynamicNerve });
     else if (rec.cat === 'brain') m = createBrainMaterial(this.sharedU, this.tex);
     else return rec.baseMat;
     if (rec.isCart) m.userData.u.uIsCartilage.value = 1.0;
@@ -556,19 +516,34 @@ export class ShoulderViewer {
     return m;
   }
 
-  selectPart(rec) {
-    // Clear previous highlight
-    if (this.selected) {
-      const prev = this.selected;
-      const pm = prev.customMat || prev.baseMat;
-      if (pm.userData.u && pm.userData.u.uHighlight) pm.userData.u.uHighlight.value = 0;
+  _clearAllHighlights() {
+    for (const r of this.parts) {
+      const m = r.customMat || r.baseMat;
+      if (m.userData.u && m.userData.u.uHighlight) m.userData.u.uHighlight.value = 0;
     }
+  }
+
+  selectPart(rec) {
+    this._clearAllHighlights();
     this.selected = rec || null;
+    this.activeSymptom = null;
+    let refInfo = null;
     if (rec) {
       const m = this._ensureOwnMat(rec);
       if (m.userData.u && m.userData.u.uHighlight) m.userData.u.uHighlight.value = 1.0;
+      const n = rec.meta.n.toLowerCase();
+      const rk = n.includes('infraspinatus') ? 'infraspinatus' : n.includes('supraspinatus') ? 'supraspinatus' : rec.mKey;
+      refInfo = TRIGGER_REFERRALS[rk] || null;
+      if (refInfo) {
+        this.sharedU.uRefZone.value.set(refInfo.pos[0], refInfo.pos[1], refInfo.pos[2], refInfo.radius);
+        this.sharedU.uDermMode.value = 0;
+        if (this.layers.skin < 0.16) this.layers.skin = 0.22;
+      } else {
+        this.sharedU.uRefZone.value.set(0, 0, 0, 0);
+      }
     } else {
       this.isolated = false;
+      this.sharedU.uRefZone.value.set(0, 0, 0, 0);
     }
     this._applyLayerState();
     if (this.cb.onSelect) {
@@ -577,28 +552,129 @@ export class ShoulderViewer {
         cat: rec.cat,
         mKey: rec.mKey,
         note: getClinicalNote(rec.meta.n, rec.cat, rec.mKey),
+        referral: refInfo ? refInfo.explain : null,
         tension: rec.mKey && this.metrics ? this.metrics.muscles[rec.mKey] : null,
+        overload: rec.mKey && this.metrics ? this.metrics.muscleOverload[rec.mKey] : null,
         isolated: this.isolated
       } : null);
     }
   }
 
-  setIsolate(flag) {
-    this.isolated = !!(flag && this.selected);
-    this._applyLayerState();
+  selectMuscleByKey(mKey) {
+    const rec = this.parts.find(r => r.cat === 'muscle' && r.mKey === mKey);
+    if (rec) this.selectPart(rec);
   }
 
-  setLayer(key, val) {
-    this.layers[key] = val;
+  setSymptomZone(zoneId) {
+    this._clearAllHighlights();
+    this.selected = null;
+    this.isolated = false;
+    if (!zoneId) {
+      this.activeSymptom = null;
+      if (this.sharedU) {
+        this.sharedU.uDermMode.value = 0;
+        this.sharedU.uRefZone.value.set(0, 0, 0, 0);
+      }
+      this._applyLayerState();
+      return null;
+    }
+    const z = SYMPTOM_ZONES.find(s => s.id === zoneId);
+    if (!z) return null;
+    this.activeSymptom = z;
+    if (this.sharedU) {
+      this.sharedU.uDermMode.value = z.dermMode || 0;
+      if (!z.dermMode && z.referralMuscleKeys && z.referralMuscleKeys.length) {
+        const ref = TRIGGER_REFERRALS[z.referralMuscleKeys[0]];
+        if (ref) this.sharedU.uRefZone.value.set(ref.pos[0], ref.pos[1], ref.pos[2], ref.radius);
+        else this.sharedU.uRefZone.value.set(0, 0, 0, 0);
+      } else {
+        this.sharedU.uRefZone.value.set(0, 0, 0, 0);
+      }
+    }
+    for (const r of this.parts) {
+      const n = r.meta.n.toLowerCase();
+      if (z.highlightParts.some(sub => n.includes(sub))) {
+        const m = this._ensureOwnMat(r);
+        if (m.userData.u && m.userData.u.uHighlight) m.userData.u.uHighlight.value = 1.0;
+      }
+    }
+    if (this.layers.skin < 0.24) this.layers.skin = 0.28;
+    if (z.viewKey) this.setView(z.viewKey);
     this._applyLayerState();
+    return z;
   }
+
+  setLookMode(mode) {
+    this.lookMode = mode;
+    if (this.sharedU) this.sharedU.uLookMode.value = mode;
+    this.scene.background = this.backdrops[mode] || this.backdrops[0];
+    document.body.classList.toggle('mood-light', mode === 1);
+    document.body.classList.toggle('mood-xray', mode === 2);
+    if (mode === 1) {
+      this.hemiLight.intensity = 0.54;
+      this.keyLight.intensity = 1.38;
+      this.fillLight.intensity = 0.56;
+      this.rimLight.intensity = 0.72;
+      this.renderer.toneMappingExposure = 0.94;
+      this.pedestal.visible = false;
+      this.ringMat.color.set(0x7c6f60);
+      this.ringMat.opacity = 0.16;
+      if (this.bloom) this.bloom.strength = 0.04;
+    } else if (mode === 2) {
+      this.hemiLight.intensity = 0.16;
+      this.keyLight.intensity = 0.62;
+      this.fillLight.intensity = 0.32;
+      this.rimLight.intensity = 1.15;
+      this.renderer.toneMappingExposure = 1.08;
+      this.pedestal.visible = false;
+      this.ringMat.color.set(0x2898c8);
+      this.ringMat.opacity = 0.28;
+      if (this.bloom) this.bloom.strength = 0.22;
+    } else {
+      this.hemiLight.intensity = 0.34;
+      this.keyLight.intensity = 1.48;
+      this.fillLight.intensity = 0.40;
+      this.rimLight.intensity = 1.22;
+      this.renderer.toneMappingExposure = 0.88;
+      this.pedestal.visible = true;
+      this.ringMat.color.set(0x8f747d);
+      this.ringMat.opacity = 0.22;
+      if (this.bloom) this.bloom.strength = 0.14;
+    }
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = mode === 1 ? 0.56 : mode === 2 ? 0.24 : 0.44;
+    }
+    this._applyLayerState(); // CRITICAL: flips X-Ray bone/muscle translucency immediately!
+  }
+
+  setTosMode(modeId) {
+    this.tosMode = modeId;
+    if (this.sharedU) this.sharedU.uTosMode.value = modeId === 'venous' ? 1 : modeId === 'arterial' ? 2 : 0;
+  }
+
+  setBreathMode(mode) { this.breathMode = mode === 'chest' ? 'chest' : 'belly'; this.dirtyPose = true; }
+  setPlayMotion(on) { this.playMotion = !!on; }
+  setTurntable(on) { this.turntable = !!on; this.controls.autoRotate = this.turntable; }
+  setIsolate(flag) { this.isolated = !!(flag && this.selected); this._applyLayerState(); }
+  setLayer(key, val) { this.layers[key] = val; this._applyLayerState(); }
 
   _applyLayerState() {
     if (!this.parts.length) return;
-    const peel = this.layers.peel; // 0..1
-    const supAlpha = clamp(1 - peel * 2.0, 0, 1);         // fades out 0 -> 0.5
-    const deepAlpha = clamp(1 - (peel - 0.5) * 2.0, 0, 1);// fades out 0.5 -> 1.0
+    const peel = this.layers.peel;
+    const supAlpha = clamp(1 - peel * 2.0, 0, 1);
+    const deepAlpha = clamp(1 - (peel - 0.5) * 2.0, 0, 1);
     const iso = this.isolated && this.selected;
+    const isXray = this.lookMode === 2;
+
+    // Flip shared bone translucency cleanly in X-Ray mode!
+    for (const bm of [this.baseMats.matBone, this.baseMats.matBoneCart]) {
+      const wantTrans = isXray;
+      if (bm.transparent !== wantTrans) {
+        bm.transparent = wantTrans;
+        bm.depthWrite = !wantTrans;
+        bm.needsUpdate = true;
+      }
+    }
 
     for (const r of this.parts) {
       let vis = true;
@@ -606,43 +682,33 @@ export class ShoulderViewer {
       if (r.cat === 'skin') {
         alpha = this.layers.skin;
         vis = alpha > 0.01;
+        if (this.skinDepthMesh) this.skinDepthMesh.visible = vis;
       } else if (r.cat === 'bone') {
         vis = this.layers.bones;
       } else if (r.cat === 'boneL') {
         vis = this.layers.bones && this.layers.leftRef;
-        alpha = 0.16;
+        alpha = 0.14;
       } else if (r.cat === 'vessel') {
         vis = this.layers.vessels;
       } else if (r.cat === 'nerve' || r.cat === 'cord') {
         vis = this.layers.nerves;
       } else if (r.cat === 'brain') {
         vis = this.layers.brain;
-        alpha = 0.72;
+        alpha = 0.78;
       } else if (r.cat === 'muscle') {
-        if (r.L === 1) {
-          vis = this.layers.musclesSup && supAlpha > 0.03;
-          alpha = supAlpha;
-        } else {
-          vis = this.layers.musclesDeep && deepAlpha > 0.03;
-          alpha = deepAlpha;
-        }
+        if (r.L === 1) { vis = this.layers.musclesSup && supAlpha > 0.03; alpha = supAlpha; }
+        else { vis = this.layers.musclesDeep && deepAlpha > 0.03; alpha = deepAlpha; }
+        // In X-Ray mode, turn muscles into translucent smoky glass so bones & pinched nerves shine right through!
+        if (isXray) alpha *= (r.L === 1 ? 0.13 : 0.22);
       }
 
       if (iso && r !== this.selected) {
-        if (r.cat === 'bone') {
-          alpha = Math.min(alpha, 0.22);
-          vis = true;
-        } else if (r.cat === 'nerve' || r.cat === 'cord') {
-          alpha = Math.min(alpha, 0.28);
-        } else if (r.cat === 'skin') {
-          vis = false;
-        } else {
-          alpha = Math.min(alpha, 0.08);
-          if (r.cat === 'muscle') vis = alpha > 0.03;
-        }
+        if (r.cat === 'bone') { alpha = Math.min(alpha, 0.22); vis = true; }
+        else if (r.cat === 'nerve' || r.cat === 'cord') alpha = Math.min(alpha, 0.28);
+        else if (r.cat === 'skin') { vis = false; if (this.skinDepthMesh) this.skinDepthMesh.visible = false; }
+        else { alpha = Math.min(alpha, 0.08); if (r.cat === 'muscle') vis = alpha > 0.025; }
       }
 
-      // Apply opacity cleanly on muscle or cloned materials (use FrontSide while transparent for cleaner peeling!)
       const mat = r.mesh.material;
       if (r.cat === 'muscle' || (iso && r.customMat)) {
         const useTrans = alpha < 0.99;
@@ -655,11 +721,19 @@ export class ShoulderViewer {
         }
       } else if (r.cat === 'skin') {
         mat.userData.u.uAlpha.value = alpha;
+      } else if (r.cat === 'bone' && r.customMat) {
+        const useTrans = isXray || (iso && r !== this.selected);
+        r.customMat.userData.u.uAlpha.value = alpha;
+        if (r.customMat.transparent !== useTrans) {
+          r.customMat.transparent = useTrans;
+          r.customMat.depthWrite = !useTrans;
+          r.customMat.needsUpdate = true;
+        }
       } else if (iso && r !== this.selected && r.cat !== 'boneL') {
         const m = this._ensureOwnMat(r);
         m.userData.u.uAlpha.value = alpha;
         if (!m.transparent) { m.transparent = true; m.depthWrite = false; m.needsUpdate = true; }
-      } else if (!iso && r.customMat && r !== this.selected) {
+      } else if (!iso && r.customMat && r !== this.selected && !(this.activeSymptom && mat.userData.u?.uHighlight?.value > 0.5)) {
         r.mesh.material = r.baseMat;
       }
       r.mesh.visible = vis;
@@ -668,104 +742,166 @@ export class ShoulderViewer {
     if (this.lig) {
       this.lig.group.visible = true;
       for (const ch of this.lig.group.children) {
-        if (ch.name === 'pinch_zone_indicators') {
-          ch.visible = this.layers.pinchZones;
-        } else {
-          ch.visible = this.layers.ligaments;
-        }
+        if (ch.name === 'pinch_zone_indicators') ch.visible = this.layers.pinchZones;
+        else ch.visible = this.layers.ligaments;
       }
     }
-    if (this.signalGroup) this.signalGroup.visible = this.layers.signals;
-    if (this.bloodGroup) this.bloodGroup.visible = this.layers.blood;
+    if (this.flows) {
+      this.flows.signalGroup.visible = this.layers.signals;
+      this.flows.bloodGroup.visible = this.layers.blood;
+    }
+  }
+
+  _sortTransparentMuscles() {
+    if (this.layers.peel < 0.01 && this.lookMode !== 2) return;
+    const camP = this.camera.position;
+    const tmp = new THREE.Vector3();
+    for (const r of this.parts) {
+      if (r.cat !== 'muscle' || !r.mesh.visible) continue;
+      tmp.copy(r.center).applyMatrix4(this.rig.boneMats[r.domBone]);
+      const d = tmp.distanceTo(camP);
+      // Higher renderOrder = drawn later (closer to camera!). Keep deep L=2 behind sup L=1.
+      const band = r.L === 1 ? 14 : 10;
+      r.mesh.renderOrder = band + clamp(Math.round((120 - d) / 30), 0, 3);
+    }
   }
 
   setPreset(id, instant = false) {
     const p = PRESETS[id];
     if (!p) return;
     this.activePreset = id;
+    this.animKey = p.anim || null;
+    this.animBasePose = { ...p.pose };
+    this.animT0 = performance.now();
     if (instant || RM) {
       this.fromPose = null;
       this.targetPose = null;
       this.currentPose = { ...p.pose };
-      this.applyPoseNow(this.currentPose);
+      this.applyPoseNow(this.currentPose, 0);
     } else {
       this.fromPose = { ...this.currentPose };
       this.targetPose = { ...p.pose };
       this.poseT0 = performance.now();
-      this.poseDur = 1100;
+      this.poseDur = 950;
     }
   }
 
-  setPoseDirect(pose, fromSlider = true) {
-    if (fromSlider) {
+  setPoseDirect(pose, fromUser = true) {
+    if (fromUser) {
       this.fromPose = null;
       this.targetPose = null;
       this.activePreset = null;
+      this.animKey = null;
       this.demoOn = false;
     }
     this.currentPose = { ...pose };
     this.dirtyPose = true;
   }
 
-  setRhythm(on) {
-    this.rhythmOn = !!on;
-    this.dirtyPose = true;
-  }
+  setRhythm(on) { this.rhythmOn = !!on; this.dirtyPose = true; }
+  setDemo(on) { this.demoOn = !!on; this.demoLast = performance.now(); }
 
-  setDemo(on) {
-    this.demoOn = !!on;
-    this.demoLast = performance.now();
-  }
-
-  applyPoseNow(pose) {
+  applyPoseNow(pose, sec = 0) {
     if (!this.rig) return;
     const effPose = this.rhythmOn && this.activePreset === null ? ShoulderRig.withRhythm(pose) : pose;
-    const m = this.rig.applyPose(effPose, false);
-    this.metrics = m;
-    this._updatePaths();
+    const breathSpeed = this.breathMode === 'chest' ? 2.4 : 1.05;
+    const breathPhase = this.playMotion && !RM ? sec * breathSpeed : (this.breathMode === 'chest' ? Math.PI : 0);
 
-    // Update localized nerve pinch heat uniforms directly in GLSL!
+    const m = this.rig.applyPose(effPose, false, {
+      breathMode: this.breathMode,
+      breathPhase,
+      animKey: this.animKey
+    });
+    this.metrics = m;
+
+    // Update dynamic Bishop-frame nerve tubes with REAL elliptical pinch compression & edema!
+    if (this.nerveSys) this.nerveSys.update(this.rig.boneMats, m);
+    // Update glowing physiological tubular flow ribbons!
+    if (this.flows) this.flows.updateGeometry(this.rig.boneMats, m);
+
+    // Update ALL 7 pinch tunnel uniforms in GLSL
     this.sharedU.uPinchCC.value.set(m.ccCenter.x, m.ccCenter.y, m.ccCenter.z, m.ccSev);
     this.sharedU.uPinchIS.value.set(m.isCenter.x, m.isCenter.y, m.isCenter.z, m.isSev);
     this.sharedU.uPinchSA.value.set(m.saCenter.x, m.saCenter.y, m.saCenter.z, m.saSev);
+    this.sharedU.uPinchPM.value.set(m.pmCenter.x, m.pmCenter.y, m.pmCenter.z, m.pmSev);
+    this.sharedU.uPinchSS.value.set(m.ssCenter.x, m.ssCenter.y, m.ssCenter.z, m.ssSev);
+    this.sharedU.uPinchCU.value.set(m.cuCenter.x, m.cuCenter.y, m.cuCenter.z, m.cuSev);
+    this.sharedU.uPinchCT.value.set(m.ctCenter.x, m.ctCenter.y, m.ctCenter.z, m.ctSev);
 
-    // Update nerve stretch uniform on base AND any selected/cloned nerve or cord material
-    this.baseMats.matNerve.userData.u.uStretch.value = m.stretchNorm;
-    this.baseMats.matCord.userData.u.uStretch.value = m.stretchNorm * 0.35;
+    this.baseMats.matNerveDyn.userData.u.uStretch.value = m.stretchNorm;
+    this.baseMats.matCordDyn.userData.u.uStretch.value = m.stretchNorm * 0.45;
+    this.baseMats.matCordLbs.userData.u.uStretch.value = m.stretchNorm * 0.35;
+
     for (const r of this.parts) {
       if ((r.cat === 'nerve' || r.cat === 'cord') && r.customMat) {
-        r.customMat.userData.u.uStretch.value = r.cat === 'cord' ? m.stretchNorm * 0.35 : m.stretchNorm;
+        r.customMat.userData.u.uStretch.value = r.cat === 'cord' ? m.stretchNorm * 0.4 : m.stretchNorm;
+      }
+      if (r.cat === 'muscle') {
+        const act = m.muscles[r.mKey] ?? 0.30;
+        const ovl = m.muscleOverload?.[r.mKey] ?? Math.max(0, (act - 0.58) / 0.42);
+        const u = r.mesh.material.userData.u;
+        u.uActive.value = act;
+        if (u.uOverload) u.uOverload.value = ovl;
+        // True origin-to-insertion fiber strain -> Poisson radial deformation (shorten = bulge, lengthen = thin!)
+        let strain = 0;
+        try { strain = this.rig.computeStrain(r.meta.n) || 0; } catch { strain = 0; }
+        const bulge = clamp(-0.55 * strain + (ovl - 0.25) * 0.06, -0.14, 0.22);
+        u.uBulge.value = bulge;
       }
     }
 
-    // Update every muscle's live tension & subtle radial fiber bulge
-    for (const r of this.parts) {
-      if (r.cat !== 'muscle') continue;
-      const act = m.muscles[r.mKey] ?? 0.30;
-      r.mesh.material.userData.u.uActive.value = act;
-      r.mesh.material.userData.u.uBulge.value = Math.max(0, act - 0.35) * 0.20;
+    const nowMs = performance.now();
+    if (this.cb.onMetrics && (sec === 0 || nowMs - this.lastMetricsUi > 85)) {
+      this.lastMetricsUi = nowMs;
+      this.cb.onMetrics(m, effPose);
     }
-
-    if (this.cb.onMetrics) this.cb.onMetrics(m, effPose);
   }
 
   setView(key, instant = false) {
     const v = VIEWS[key];
     if (!v) return;
+    this.currentViewKey = key;
     const tg = new THREE.Vector3().fromArray(v.target);
     const p = new THREE.Vector3().fromArray(v.pos);
+    const offset = p.clone().sub(tg);
+    if (this.rig) {
+      if (key === 'elbow') tg.copy(this.rig.cuCenter);
+      else if (key === 'wrist') tg.copy(this.rig.ctCenter);
+      else if (key === 'hand') tg.copy(new THREE.Vector3().fromArray(v.target).applyMatrix4(this.rig.boneMats[4]));
+    }
     const aspectScale = this.camera.aspect < 1 ? Math.pow(this.camera.aspect, -0.65) : 1;
-    const pos = p.sub(tg).multiplyScalar(aspectScale).add(tg);
+    const pos = offset.multiplyScalar(aspectScale).add(tg);
     if (instant || RM) {
       this.camera.position.copy(pos);
       this.controls.target.copy(tg);
       this.camAnim = null;
     } else {
-      this.camAnim = {
-        p0: this.camera.position.clone(),
-        t0: this.controls.target.clone(),
-        p1: pos, t1: tg, s: performance.now(), d: 850
-      };
+      this.camAnim = { p0: this.camera.position.clone(), t0: this.controls.target.clone(), p1: pos, t1: tg, s: performance.now(), d: 780 };
+    }
+  }
+
+  focusTunnel(siteId, instant = false) {
+    if (!this.metrics) return;
+    const m = this.metrics;
+    const map = {
+      cc: { tg: m.ccCenter, off: [-8, 3.5, 20] },
+      is: { tg: m.isCenter, off: [-14, 3, 18] },
+      sa: { tg: m.saCenter, off: [-16, 4, 14] },
+      pm: { tg: m.pmCenter, off: [-9, 2, 22] },
+      ss: { tg: m.ssCenter, off: [-8, 5, -20] },
+      cu: { tg: m.cuCenter, off: [4, 2, -24] },
+      ct: { tg: m.ctCenter, off: [-5, 3, 24] },
+      tr: { tg: m.ccCenter, off: [-13, 3, 26] }
+    };
+    const cfg = map[siteId] || map.cc;
+    const tg = cfg.tg.clone();
+    const pos = tg.clone().add(new THREE.Vector3(...cfg.off));
+    if (instant || RM) {
+      this.camera.position.copy(pos);
+      this.controls.target.copy(tg);
+      this.camAnim = null;
+    } else {
+      this.camAnim = { p0: this.camera.position.clone(), t0: this.controls.target.clone(), p1: pos, t1: tg, s: performance.now(), d: 780 };
     }
   }
 
@@ -775,15 +911,11 @@ export class ShoulderViewer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    if (this.composer) {
-      this.composer.setSize(w, h);
-      this.bloom.setSize(w, h);
-    }
+    if (this.composer) { this.composer.setSize(w, h); this.bloom.setSize(w, h); }
   }
 
   _updateLabels() {
-    const w = this.stageEl.clientWidth;
-    const h = this.stageEl.clientHeight;
+    const w = this.stageEl.clientWidth, h = this.stageEl.clientHeight;
     if (!this.layers.labels || !this.metrics) {
       for (const L of this.labelItems) L.el.style.visibility = 'hidden';
       return;
@@ -799,21 +931,33 @@ export class ShoulderViewer {
       if (show && L.layer === 'bones' && !this.layers.bones) show = false;
       if (show && L.layer === 'nerves' && !this.layers.nerves) show = false;
       if (show && L.layer === 'brain' && !this.layers.brain) show = false;
-
       if (show) {
-        L.anchorW.copy(L.part.center).applyMatrix4(this.rig.boneMats[L.part.domBone]);
+        if (L.part.isDynamicNerve) {
+          L.anchorW.copy(L.part.center);
+          L.nvW.copy(L.nvRest);
+        } else {
+          L.anchorW.copy(L.part.center).applyMatrix4(this.rig.boneMats[L.part.domBone]);
+          L.nvW.copy(L.nvRest).applyMatrix3(this.rig.boneNormMats[L.part.domBone]).normalize();
+        }
         pd.copy(this.camera.position).sub(L.anchorW).normalize();
-        show = pd.dot(L.nv) > 0.08;
+        show = pd.dot(L.nvW) > 0.08;
       }
       if (show) {
         let status = '', cls = '';
-        if (L.staticText) {
+        if (L.role === 'cubital') {
+          status = m.cuSev > 0.35 ? 'pinching ulnar nerve' : 'ulnar nerve groove';
+          cls = m.cuSev > 0.35 ? 'hot' : '';
+        } else if (L.role === 'carpal') {
+          status = m.ctSev > 0.35 ? 'tight tunnel' : 'median nerve roof';
+          cls = m.ctSev > 0.35 ? 'hot' : '';
+        } else if (L.staticText) {
           status = L.staticText;
         } else if (L.mKey) {
           const v = m.muscles[L.mKey] ?? 0.3;
-          const isStabilizer = L.mKey === 'serratus' || L.mKey === 'lowerTrap';
-          if (v > 0.68) { status = isStabilizer ? 'supporting hard' : 'working hard'; cls = isStabilizer ? 'calm' : 'hot'; }
-          else if (isStabilizer && v < 0.24) { status = 'underactive'; cls = 'hot'; }
+          const ov = m.muscleOverload?.[L.mKey] ?? 0;
+          const isStab = L.mKey === 'serratus' || L.mKey === 'lowerTrap';
+          if (ov > 0.45) { status = 'overloaded'; cls = 'hot'; }
+          else if (isStab && v < 0.24) { status = 'underactive'; cls = 'hot'; }
           else if (v > 0.48) { status = 'supporting'; cls = 'calm'; }
           else { status = 'relaxed'; cls = 'calm'; }
         } else if (L.role === 'plexus') {
@@ -824,7 +968,8 @@ export class ShoulderViewer {
         } else if (L.role === 'cc' && m.ccSev > 0.4) {
           status = `gap ${m.ccMm.toFixed(1)} mm`; cls = 'hot';
         } else if (L.role === 'rib1') {
-          status = m.ccSev > 0.4 ? 'nerve floor (pinching)' : 'outlet floor'; cls = m.ccSev > 0.4 ? 'hot' : '';
+          status = m.ccSev > 0.4 ? 'nerve floor (pinching)' : (this.breathMode === 'chest' ? 'lifting on inhale' : 'outlet floor');
+          cls = m.ccSev > 0.4 ? 'hot' : '';
         } else if (L.role === 'scap') {
           status = this.currentPose.tilt > 8 ? 'tipped forward' : this.currentPose.prot < -10 ? 'pinned back' : 'flat on ribs';
           cls = status === 'flat on ribs' ? 'calm' : 'hot';
@@ -833,19 +978,15 @@ export class ShoulderViewer {
         L.sp.hidden = !status;
         L.el.classList.toggle('hot', cls === 'hot');
         L.el.classList.toggle('calm', cls === 'calm');
-        const lw = Math.max(L.name.length, status.length) * 6.5 + 22;
-        const lh = status ? 38 : 24;
-
+        const lw = Math.max(L.name.length, status.length) * 6.4 + 22;
+        const lh = status ? 36 : 24;
         pd.copy(L.anchorW).project(this.camera);
-        const x = (pd.x + 1) * 0.5 * w;
-        const y = (1 - pd.y) * 0.5 * h;
-        show = pd.z < 1 && x > 14 && x < w - 14 && y > 62 && y < h - 46;
+        const x = (pd.x + 1) * 0.5 * w, y = (1 - pd.y) * 0.5 * h;
+        show = pd.z < 1 && x > 14 && x < w - 14 && y > 96 && y < h - 86;
         const flip = x + 12 + lw > w - 8;
         const bx = flip ? x - 12 - lw : x + 12;
         const rect = [bx, y - lh / 2, bx + lw, y + lh / 2];
-        if (show && (rect[0] < 6 || used.some(u => rect[0] < u[2] && rect[2] > u[0] && rect[1] < u[3] && rect[3] > u[1]))) {
-          show = false;
-        }
+        if (show && (rect[0] < 6 || used.some(u => rect[0] < u[2] && rect[2] > u[0] && rect[1] < u[3] && rect[3] > u[1]))) show = false;
         if (show) {
           used.push(rect);
           L.el.classList.toggle('flip', flip);
@@ -856,74 +997,13 @@ export class ShoulderViewer {
     }
   }
 
-  _updateSignals(t) {
-    if (!this.metrics) return;
-    const m = this.metrics;
-    const sec = t * 0.001;
-    const tmp = new THREE.Vector3();
-
-    if (this.layers.signals) {
-      // Touch: steady cyan pulses fingertip -> S1
-      let s1Touch = 0;
-      this.sigDrops.touch.forEach((sp, i) => {
-        const u = (sec * 0.28 + i / this.sigDrops.touch.length) % 1;
-        this._samplePath('touch', u, sp.position);
-        sp.material.opacity = 0.72;
-        if (u > 0.90) s1Touch = Math.max(s1Touch, Math.sin((u - 0.90) / 0.10 * Math.PI));
-      });
-      // Pain / tingle sparks: appear & accelerate whenever pinched or stretched!
-      const painAmt = clamp((m.irr - 0.20) / 0.75, 0, 1);
-      let s1Pain = 0;
-      this.sigDrops.pain.forEach((sp, i) => {
-        sp.visible = painAmt > 0.05;
-        if (!sp.visible) return;
-        const u = (sec * (0.34 + 0.45 * painAmt) + i / this.sigDrops.pain.length) % 1;
-        this._samplePath('pain', u, sp.position);
-        const s = 1.3 + 1.2 * painAmt * (0.7 + 0.3 * Math.sin(sec * 10 + i));
-        sp.scale.set(s, s, 1);
-        sp.material.opacity = painAmt * 0.95;
-        if (u > 0.88) s1Pain = Math.max(s1Pain, painAmt * Math.sin((u - 0.88) / 0.12 * Math.PI));
-      });
-      // Motor: gold pulses M1 -> muscles
-      let m1Pulse = 0;
-      this.sigDrops.motor.forEach((sp, i) => {
-        const u = (sec * 0.24 + i / this.sigDrops.motor.length) % 1;
-        this._samplePath('motor', u, sp.position);
-        sp.material.opacity = 0.65;
-        if (u < 0.14) m1Pulse = Math.max(m1Pulse, Math.sin(u / 0.14 * Math.PI));
-      });
-      this.sharedU.uBrainGlow.value.set(s1Touch * 0.85, s1Pain, m1Pulse * 0.75);
-    } else {
-      this.sharedU.uBrainGlow.value.set(0, 0, 0);
-    }
-
-    if (this.layers.blood) {
-      const flowFactor = 1.0 - 0.55 * m.ccSev; // compressed subclavian slows flow visibly
-      const beatSpeed = 0.34 * flowFactor;
-      this.bloodDrops.art.forEach((sp, i) => {
-        const u = (sec * beatSpeed + i / this.bloodDrops.art.length) % 1;
-        this._samplePath('art', u, sp.position);
-        sp.material.opacity = 0.75 * (0.55 + 0.45 * flowFactor);
-      });
-      this.bloodDrops.art2.forEach((sp, i) => {
-        const u = (sec * beatSpeed + i / this.bloodDrops.art2.length) % 1;
-        this._samplePath('art2', u, sp.position);
-        sp.material.opacity = 0.65 * (0.55 + 0.45 * flowFactor);
-      });
-      this.bloodDrops.vein.forEach((sp, i) => {
-        const u = (sec * 0.22 * flowFactor + i / this.bloodDrops.vein.length) % 1;
-        this._samplePath('vein', u, sp.position);
-        sp.material.opacity = 0.62;
-      });
-    }
-    void tmp;
-  }
-
   _startLoop() {
-    const order = ['off', 'set', 'forced', 'overhead', 'desk', 'stretch'];
+    const order = ['off', 'set', 'forced', 'overhead', 'desk', 'stretch', 'tote', 'phone', 'roos', 'chintuck', 'wallslide', 'nerveglide'];
     const tick = t => {
       this._raf = requestAnimationFrame(tick);
-      if (this.demoOn && t - this.demoLast > 3600) {
+      const sec = t * 0.001;
+
+      if (this.demoOn && t - this.demoLast > 3800) {
         this.demoLast = t;
         this.demoIdx = (this.demoIdx + 1) % order.length;
         const id = order[this.demoIdx];
@@ -939,31 +1019,56 @@ export class ShoulderViewer {
         }
         this.dirtyPose = true;
         if (u >= 1) { this.targetPose = null; this.fromPose = null; }
+      } else if (this.animKey && this.animBasePose && this.playMotion && !RM) {
+        const aSec = (t - this.animT0) * 0.001;
+        this.currentPose = ShoulderRig.animatePose(this.animBasePose, this.animKey, aSec);
+        this.dirtyPose = true;
       }
 
+      // Live breathing runs continuously in BOTH Belly (gentle 0.65°) & Chest (5.7°) modes!
+      if (this.playMotion && !RM) this.dirtyPose = true;
+
       if (this.dirtyPose) {
-        this.applyPoseNow(this.currentPose);
+        this.applyPoseNow(this.currentPose, sec);
         this.dirtyPose = false;
       }
 
-      const sec = t * 0.001;
       const pulse = RM ? 0.8 : 0.62 + 0.38 * Math.sin(sec * 5.2);
       this.sharedU.uTime.value = sec;
       this.sharedU.uPulse.value = pulse;
 
+      // Brain cortical arrival glows synchronized with flow ribbon wave
+      if (this.layers.signals && this.metrics) {
+        const painAmt = this.tosMode === 'neuro' ? clamp((this.metrics.irr - 0.18) / 0.75, 0, 1) : 0;
+        this.sharedU.uBrainGlow.value.set(
+          0.35 + 0.45 * Math.pow(0.5 + 0.5 * Math.sin(sec * 3.8), 2),
+          painAmt * (0.45 + 0.55 * Math.pow(0.5 + 0.5 * Math.sin(sec * 7.2), 2)),
+          0.30 + 0.40 * Math.pow(0.5 + 0.5 * Math.sin(sec * 2.9 + 1.0), 2)
+        );
+      } else {
+        this.sharedU.uBrainGlow.value.set(0, 0, 0);
+      }
+
+      if (this.flows) {
+        this.flows.updateUniforms(sec, this.metrics, this.tosMode, this.lookMode, this.layers.signals, this.layers.blood);
+      }
+
       if (this.lig && this.metrics) {
+        const m = this.metrics;
         this.lig.update({
-          cc: { pos: this.metrics.ccCenter, sev: this.metrics.ccSev, line: this.metrics.ccLine },
-          is: { pos: this.metrics.isCenter, sev: this.metrics.isSev },
-          sa: { pos: this.metrics.saCenter, sev: this.metrics.saSev, line: this.metrics.saLine },
-          saSev: this.metrics.saSev,
+          cc: { pos: m.ccCenter, sev: m.ccSev, line: m.ccLine },
+          is: { pos: m.isCenter, sev: m.isSev },
+          sa: { pos: m.saCenter, sev: m.saSev, line: m.saLine },
+          pm: { pos: m.pmCenter, sev: m.pmSev },
+          ss: { pos: m.ssCenter, sev: m.ssSev },
+          cu: { pos: m.cuCenter, sev: m.cuSev },
+          ct: { pos: m.ctCenter, sev: m.ctSev },
+          saSev: m.saSev,
           time: sec,
           pulse,
           showPinchZones: this.layers.pinchZones
         });
       }
-
-      this._updateSignals(t);
 
       if (this.camAnim) {
         const u = clamp((t - this.camAnim.s) / this.camAnim.d, 0, 1);
@@ -974,6 +1079,7 @@ export class ShoulderViewer {
       }
 
       this.controls.update();
+      this._sortTransparentMuscles();
       if (this.composer) this.composer.render();
       else this.renderer.render(this.scene, this.camera);
       this._updateLabels();
